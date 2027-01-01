@@ -1,4 +1,5 @@
 import { drawTable, PLAY_LEFT, PLAY_RIGHT, PLAY_TOP, PLAY_BOTTOM } from "./table.js";
+import { drawTableEffects, flarePocket } from "./visuals.js";
 import { createRack } from "./rack.js";
 import { stepPhysics, isSettled } from "./physics.js";
 import { createInput, drawAim, MAX_SHOT_SPEED } from "./input.js";
@@ -259,11 +260,13 @@ function rebuildTrayFromState() {
 
 function onPot(ball) {
   if (ball.isCue) {
+    flarePocket(ball.x, ball.y);
     awaitingRespawn = true;
     scratchedThisShot = true;
     return;
   }
   playPot();
+  flarePocket(ball.x, ball.y);
   pottedThisShot.push(ball);
   const chip = document.createElement("div");
   chip.className = "potted-ball";
@@ -764,6 +767,7 @@ function loop(now) {
   checkGameCompletion();
 
   drawTable(ctx);
+  drawTableEffects(ctx, now);
   for (const b of balls) b.draw(ctx);
   drawAim(ctx, cue, input, mp ? PLAYER_COLORS[mp.playerId] : "#caa06a", balls);
   drawGhostCue(ctx);

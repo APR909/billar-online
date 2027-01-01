@@ -116,7 +116,28 @@ function drawVeins(ctx) {
   ctx.restore();
 }
 
+let tableBase = null;
+
+function buildTableBase() {
+  const c = document.createElement("canvas");
+  c.width = CANVAS_W;
+  c.height = CANVAS_H;
+  paintTableBase(c.getContext("2d"));
+  return c;
+}
+
+export function getTableBase() {
+  if (!tableBase) tableBase = buildTableBase();
+  return tableBase;
+}
+
 export function drawTable(ctx) {
+  if (!tableBase) tableBase = buildTableBase();
+  ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
+  ctx.drawImage(tableBase, 0, 0);
+}
+
+function paintTableBase(ctx) {
   ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
 
   // outer rail — charred obsidian with a warm ember undertone
@@ -127,7 +148,7 @@ export function drawTable(ctx) {
   roundRect(ctx, 0, 0, CANVAS_W, CANVAS_H, 18);
   ctx.fill();
 
-  drawVeins(ctx);
+  // Lava border is drawn by visuals.js so it can animate without repainting the cloth.
 
   // cloth (slightly inset from rail, pockets cut as darker circles at the seam)
   const clothLeft = RAIL;
