@@ -26,6 +26,8 @@ export function createInput(canvas, getCueBall, canShoot, onShoot) {
     const cue = getCueBall();
     if (!cue || cue.potted) return;
     const p = toCanvasCoords(evt);
+    // Instructions: drag from the cue ball. Ignore presses far from it.
+    if (Math.hypot(p.x - cue.x, p.y - cue.y) > cue.r * 6) return;
     state.dragging = true;
     state.dragX = p.x;
     state.dragY = p.y;
@@ -62,8 +64,14 @@ export function createInput(canvas, getCueBall, canShoot, onShoot) {
     state.power = 0;
   }
 
+  function cancel() {
+    if (!state.dragging) return;
+    state.dragging = false;
+    state.power = 0;
+  }
+
   canvas.addEventListener("pointerup", release);
-  canvas.addEventListener("pointercancel", release);
+  canvas.addEventListener("pointercancel", cancel);
 
   return state;
 }
@@ -157,8 +165,8 @@ export function drawAim(ctx, cue, state, stickColor = "#caa06a", balls = []) {
     const ox = hit.ball.x - hitX;
     const oy = hit.ball.y - hitY;
     const oLen = Math.hypot(ox, oy) || 1;
-    const onx = -ox / oLen; // points from contact point away through the object ball
-    const ony = -oy / oLen;
+    const onx = ox / oLen; // from the contact point through the object ball, away from the cue ball
+    const ony = oy / oLen;
     ctx.save();
     ctx.setLineDash([5, 7]);
     ctx.strokeStyle = "rgba(120,255,170,0.7)";

@@ -191,7 +191,24 @@ export function sendCorrection(code, playerId, balls, nextTurn, extra = {}) {
   if (extra.groups !== undefined) updates.groups = extra.groups;
   if (extra.gameOver !== undefined) updates.gameOver = extra.gameOver;
   if (extra.foul !== undefined) updates.foul = extra.foul;
+  if (extra.scoreSlot !== undefined) updates["scores/" + extra.scoreSlot] = extra.scoreValue;
+  if (extra.ballInHand !== undefined) updates.correction.ballInHand = extra.ballInHand;
   return update(roomRef(code), updates);
+}
+
+export async function rejoinRoom(code, playerId, name) {
+  await ensureSignedIn();
+  const snap = await get(roomRef(code));
+  if (!snap.exists()) throw new Error("Esa sala no existe.");
+  const room = snap.val();
+  const occupant = room.players?.[playerId];
+  if (occupant && name && occupant.name && occupant.name !== name) {
+    throw new Error("Ese asiento ya está ocupado.");
+  }
+  const seatName = name || occupant?.name || "Jugador";
+  await update(ref(db, "rooms/" + code + "/players"), { [playerId]: { name: seatName } });
+  onDisconnect(ref(db, "rooms/" + code + "/players/" + playerId)).remove();
+  return { code, playerId, rackOrder: room.rackOrder, name: seatName, status: room.status };
 }
 
 export async function leaveRoom(code, playerId) {
@@ -213,13 +230,15 @@ export async function submitScore(name, timeMs) {
   });
 }
 
-export function listenLeaderboard(callback, max = 10) {
+export async function listenLeaderboard(callback, max = 10, onError) {
+  // The leaderboard query needs an authenticated session, same as rooms.
+  await ensureSignedIn();
   const q = query(ref(db, "leaderboard"), orderByChild("timeMs"), limitToFirst(max));
   const unsub = onValue(q, (snap) => {
     const rows = [];
     snap.forEach((child) => rows.push({ id: child.key, ...child.val() }));
     rows.sort((a, b) => a.timeMs - b.timeMs);
     callback(rows);
-  });
+  }, (err) => onError?.(err));
   return unsub;
 }

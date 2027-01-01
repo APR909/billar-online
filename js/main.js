@@ -64,7 +64,15 @@ let scratchedThisShot = false;
 let awaitingRespawn = false;
 
 // multiplayer state (null when playing locally)
-let mp = null; // { code, playerId, unsubscribe, currentTurn, opponentGone, myName, opponentName }
+let mp = null;
+const SEAT_KEY = "billar-seat";
+function rememberSeat() {
+  if (!mp) return;
+  sessionStorage.setItem(SEAT_KEY, JSON.stringify({ code: mp.code, playerId: mp.playerId, name: mp.myName }));
+}
+function forgetSeat() {
+  sessionStorage.removeItem(SEAT_KEY);
+} // { code, playerId, unsubscribe, currentTurn, opponentGone, myName, opponentName }
 let net = null; // network module, loaded eagerly at startup (see initNetwork below)
 
 const SLOT_ORDER = ["p1", "p2", "p3", "p4"];
@@ -117,6 +125,8 @@ function newGame(rackOrder) {
   scratchedThisShot = false;
   firstContactBall = null;
   awaitingRespawn = false;
+  placingCueBall = false;
+  placingCueOnComplete = null;
   matchStartTime = performance.now();
   matchElapsedFrozen = null;
   gameCompleted = false;
@@ -196,7 +206,13 @@ canvas.addEventListener("pointermove", (evt) => {
 });
 
 canvas.addEventListener("pointerdown", (evt) => {
-  if (!placingCueBall || !ghostCue.valid) return;
+  if (!placingCueBall) return;
+  // Touch taps have no preceding pointermove, so use the press position itself.
+  const p = toCanvasCoordsMain(evt);
+  ghostCue.x = Math.min(PLAY_RIGHT - cue.r, Math.max(PLAY_LEFT + cue.r, p.x));
+  ghostCue.y = Math.min(PLAY_BOTTOM - cue.r, Math.max(PLAY_TOP + cue.r, p.y));
+  ghostCue.valid = isValidCuePlacement(ghostCue.x, ghostCue.y);
+  if (!ghostCue.valid) return;
   cue.x = ghostCue.x;
   cue.y = ghostCue.y;
   cue.potted = false;
@@ -259,6 +275,9 @@ function onPot(ball) {
 function respawnCueIfNeeded() {
   if (awaitingRespawn && isSettled(balls) && !placingCueBall) {
     awaitingRespawn = false;
+    // In classic online rules the shooter reports the foul and the opponent
+    // gets ball in hand, so don't start placement here.
+    if (mp && classicRulesActive()) return;
     beginBallInHand();
   }
 }
@@ -278,8 +297,16 @@ function applyGameOver(gameOver) {
   setFace(faceFinal);
   turnIndicatorEl.textContent = iWon ? "¡has ganado!" : "has perdido";
   turnIndicatorEl.className = "turn-indicator " + (iWon ? "my-turn" : "their-turn");
+  const winnerName = iWon ? "tú" : (mp.players?.[gameOver.winner]?.name || "tu rival");
+  const reason = gameOver.reason || "bola 8";
   foulLineEl.classList.remove("hidden");
-  foulLineEl.textContent = gameOver.reason || "";
+  foulLineEl.textContent = iWon ? ("ganaste — " + reason) : (winnerName + " gana — " + reason);
+  const overlay = document.getElementById("onlineEndOverlay");
+  document.getElementById("onlineEndTitle").textContent = iWon ? "¡Has ganado!" : "Has perdido";
+  document.getElementById("onlineEndReason").textContent = iWon
+    ? (gameOver.reason ? ("Tu rival perdió: " + gameOver.reason) : "Metiste la bola 8.")
+    : (gameOver.reason || "Tu rival metió la bola 8.");
+  overlay.classList.remove("hidden");
 }
 
 const input = createInput(
@@ -400,10 +427,13 @@ const settleWatcher = (() => {
           const winner = legalWin ? mp.playerId : otherSlot;
           const reason = legalWin ? null : foul ? foulReason : "metiste la bola 8 antes de tiempo";
           const gameOver = { winner, reason, ts: Date.now() };
+          const winnerScore = ((mp.lastScores && mp.lastScores[winner]) || 0) + 1;
 
           net.sendCorrection(mp.code, mp.playerId, snapshot(), mp.currentTurn, {
             groups: groupsChanged ? mp.groups : undefined,
             gameOver,
+            scoreSlot: winner,
+            scoreValue: winnerScore,
           });
           applyGameOver(gameOver);
           return;
@@ -422,19 +452,20 @@ const settleWatcher = (() => {
         const nextTurn = continueShooting ? mp.playerId : nextActiveTurn(mp.playerId);
         mp.currentTurn = nextTurn;
 
-        const finishTurn = () => {
-          net.sendCorrection(mp.code, mp.playerId, snapshot(), nextTurn, {
-            groups: groupsChanged ? mp.groups : undefined,
-            foul: foul ? { by: mp.playerId, reason: foulReason, ts: Date.now() } : null,
-          });
-          updateTurnUI();
-        };
-
         if (foul) {
-          beginBallInHand(finishTurn);
-        } else {
-          finishTurn();
+          // Ball in hand belongs to the opponent: lift the cue ball, pass the
+          // turn now, and let the opponent place it and sync the position.
+          cue.potted = true;
+          cue.vx = 0;
+          cue.vy = 0;
+          flashScratch();
         }
+        net.sendCorrection(mp.code, mp.playerId, snapshot(), nextTurn, {
+          groups: groupsChanged ? mp.groups : undefined,
+          foul: foul ? { by: mp.playerId, reason: foulReason, ts: Date.now() } : null,
+          ballInHand: foul,
+        });
+        updateTurnUI();
         return;
       }
 
@@ -605,6 +636,7 @@ btnSubmitScore.addEventListener("click", async () => {
 
 btnSkipScore.addEventListener("click", () => {
   completionOverlayEl.classList.add("hidden");
+  document.getElementById("onlineEndOverlay").classList.add("hidden");
 });
 
 function renderLeaderboard(rows) {
@@ -652,9 +684,50 @@ function initNetwork() {
   return netReadyPromise;
 }
 
-initNetwork()
-  .then(() => net.listenLeaderboard(renderLeaderboard))
-  .catch(() => {});
+const LEADERBOARD_TIMEOUT_MS = 10000;
+let leaderboardUnsub = null;
+let leaderboardTimer = 0;
+let leaderboardLoaded = false;
+
+function showLeaderboardError() {
+  leaderboardLoaded = false;
+  leaderboardListEl.innerHTML =
+    '<li class="leaderboard-empty">No se pudo cargar el ranking. <button type="button" id="btnLeaderboardRetry" class="btn-text">Reintentar</button></li>';
+  document.getElementById("btnLeaderboardRetry").addEventListener("click", loadLeaderboard);
+}
+
+async function loadLeaderboard() {
+  clearTimeout(leaderboardTimer);
+  leaderboardUnsub?.();
+  leaderboardUnsub = null;
+  leaderboardLoaded = false;
+  leaderboardListEl.innerHTML = '<li class="leaderboard-empty">Cargando…</li>';
+  leaderboardTimer = setTimeout(() => {
+    if (!leaderboardLoaded) showLeaderboardError();
+  }, LEADERBOARD_TIMEOUT_MS);
+  try {
+    const mod = await initNetwork();
+    const unsub = await mod.listenLeaderboard(
+      (rows) => {
+        leaderboardLoaded = true;
+        clearTimeout(leaderboardTimer);
+        renderLeaderboard(rows);
+      },
+      10,
+      (err) => {
+        console.error(err);
+        clearTimeout(leaderboardTimer);
+        showLeaderboardError();
+      }
+    );
+    leaderboardUnsub = typeof unsub === "function" ? unsub : null;
+  } catch (e) {
+    clearTimeout(leaderboardTimer);
+    showLeaderboardError();
+  }
+}
+
+loadLeaderboard();
 
 const COLLISION_SOUND_MIN_SPEED = 25;
 let firstContactBall = null; // which ball the cue touched first this shot — needed for foul detection
@@ -767,6 +840,7 @@ document.getElementById("btnCreateRoom").addEventListener("click", async () => {
   try {
     const { code, playerId, rackOrder, name } = await net.createRoom();
     mp = { code, playerId, currentTurn: "p1", myScore: 0, rackOrderShared: rackOrder, opponentGone: false, myName: name, opponentName: null, players: { [playerId]: { name } }, lastScores: null, groups: {} };
+    rememberSeat();
     roomCodeBigEl.textContent = code;
     screen("mpWaiting");
 
@@ -782,6 +856,13 @@ document.getElementById("btnCreateRoom").addEventListener("click", async () => {
   }
 });
 
+joinCodeInput.addEventListener("keydown", (evt) => {
+  if (evt.key === "Enter") {
+    evt.preventDefault();
+    document.getElementById("btnJoinRoom").click();
+  }
+});
+
 document.getElementById("btnJoinRoom").addEventListener("click", async () => {
   const code = joinCodeInput.value.trim();
   if (!code) return;
@@ -790,6 +871,7 @@ document.getElementById("btnJoinRoom").addEventListener("click", async () => {
   try {
     const { code: roomCode, playerId, rackOrder, name } = await net.joinRoom(code);
     mp = { code: roomCode, playerId, currentTurn: "p1", myScore: 0, rackOrderShared: rackOrder, opponentGone: false, myName: name, opponentName: null, players: { [playerId]: { name } }, lastScores: null, groups: {} };
+    rememberSeat();
     startMultiplayerGame();
   } catch (e) {
     console.error(e);
@@ -804,6 +886,7 @@ document.getElementById("btnCancelWaiting").addEventListener("click", () => {
     net.leaveRoom(mp.code, mp.playerId);
     mp = null;
   }
+  forgetSeat();
   screen("mpLobby");
 });
 
@@ -813,6 +896,7 @@ leaveRoomBtn.addEventListener("click", () => {
     net.leaveRoom(mp.code, mp.playerId);
     mp = null;
   }
+  forgetSeat();
   mpStatusBlockEl.classList.add("hidden");
   waitingSkullsEl.classList.add("hidden");
   resetBtn.classList.remove("hidden");
@@ -849,8 +933,17 @@ function startMultiplayerGame() {
       settleWatcher.armForLocalShot(false);
     },
     onCorrection: (correction) => {
-      if (!correction || correction.by === mp.playerId) return;
+      if (!correction) return;
+      // After a reload the latest snapshot may be our own correction.
+      if (correction.by === mp.playerId && !mp.resync) return;
+      mp.resync = false;
       applyCorrection(correction.balls);
+      if (correction.ballInHand && mp.currentTurn === mp.playerId && !gameCompleted) {
+        beginBallInHand(() => {
+          const placed = balls.map((b) => ({ x: Math.round(b.x * 100) / 100, y: Math.round(b.y * 100) / 100, potted: b.potted }));
+          net.sendCorrection(mp.code, mp.playerId, placed, mp.currentTurn, { ballInHand: false });
+        });
+      }
     },
     onPlayers: (players) => {
       if (!players) return;
@@ -869,7 +962,7 @@ function startMultiplayerGame() {
       updateTurnUI();
     },
     onFoul: (foul) => {
-      if (!foul || foul.by === mp.playerId) return;
+      if (!foul || foul.by === mp.playerId || gameCompleted) return;
       foulLineEl.classList.remove("hidden");
       foulLineEl.textContent = `${mp.players?.[foul.by]?.name || "tu rival"} — falta: ${foul.reason}`;
     },
@@ -888,4 +981,37 @@ const btnMusicToggle = document.getElementById("btnMusicToggle");
 btnMusicToggle.addEventListener("click", () => {
   const playing = toggleMusic();
   btnMusicToggle.setAttribute("aria-pressed", String(playing));
+});
+
+async function tryRejoinSeat() {
+  let seat = null;
+  try { seat = JSON.parse(sessionStorage.getItem(SEAT_KEY) || "null"); } catch { seat = null; }
+  if (!seat || !seat.code || !seat.playerId) return;
+  try {
+    await initNetwork();
+    const joined = await net.rejoinRoom(seat.code, seat.playerId, seat.name);
+    mp = { code: joined.code, playerId: joined.playerId, currentTurn: "p1", myScore: 0, rackOrderShared: joined.rackOrder, opponentGone: false, myName: joined.name, opponentName: null, players: { [joined.playerId]: { name: joined.name } }, lastScores: null, groups: {}, resync: true };
+    rememberSeat();
+    titleScreenEl.classList.add("hidden");
+    clearInterval(titleMouthTimer);
+    if (joined.status === "waiting") {
+      roomCodeBigEl.textContent = joined.code;
+      screen("mpWaiting");
+      mp.unsubscribe = net.listenRoom(joined.code, {
+        onStatus: (status) => {
+          if (status === "playing") startMultiplayerGame();
+        },
+      });
+    } else {
+      startMultiplayerGame();
+    }
+  } catch (e) {
+    console.error(e);
+    forgetSeat();
+  }
+}
+tryRejoinSeat();
+
+document.getElementById("btnOnlineEndClose").addEventListener("click", () => {
+  document.getElementById("onlineEndOverlay").classList.add("hidden");
 });
