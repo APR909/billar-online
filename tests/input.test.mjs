@@ -57,6 +57,7 @@ function setup(t, scale = 0.5, coarse = false) {
   const game = { ready: true, redraws: 0 };
   const state = createInput(canvas, () => cue, () => game.ready,
     (vx, vy) => shots.push([vx, vy]), () => game.redraws++);
+  t.after(() => { state.reset(); delete globalThis.window; delete globalThis.document; });
   function send(type, clientX, clientY, pointerType = "mouse", pointerId = 1) {
     canvas.dispatchEvent(Object.assign(new Event(type), {
       clientX, clientY, pointerType, pointerId, button: 0, isPrimary: true,
@@ -65,23 +66,98 @@ function setup(t, scale = 0.5, coarse = false) {
   return { elements, game, shots, send, state, canvas };
 }
 
-test("relative desktop drag uses CSS pixels, final release coordinates and a dead zone", t => {
+function clock(t) {
+  let now = 1000;
+  t.mock.method(performance, "now", () => now);
+  return ms => { now += ms; };
+}
+
+// Cue at (80, 200) in canvas pixels; canvas starts at (10, 20).
+const at = (scale, x, y) => [10 + x * scale, 20 + y * scale];
+
+test("mouse movement aims toward the cursor without pressing a button", t => {
   assert.equal(MAX_SHOT_SPEED, 1100);
   for (const scale of [0.25, 1]) {
-    const { send, state, shots, game, elements } = setup(t, scale);
-    send("pointerdown", 180, 130);
-    send("pointermove", 115, 130);
-    assert.equal(state.power, 0.5);
-    assert.equal(elements.powerPercent.textContent, "50%");
-    assert.ok(game.redraws >= 2);
-    send("pointerup", 0, 130);
-    assert.equal(elements.powerPercent.textContent, "0%");
-    send("pointerdown", 180, 130);
-    send("pointerup", 182, 132);
-    assert.deepEqual(shots, [[1100, 0]]);
-    assert.equal(state.dragging, false);
+    const { send, state, shots, game } = setup(t, scale);
+    send("pointermove", ...at(scale, 380, 200));
+    assert.deepEqual(state.aim, { x: 1, y: 0 });
+    send("pointermove", ...at(scale, 80, 100));
+    assert.deepEqual(state.aim, { x: 0, y: -1 });
     assert.equal(state.power, 0);
+    assert.equal(shots.length, 0);
+    assert.ok(game.redraws >= 2);
   }
+});
+
+test("holding charges with a bouncing meter, locks aim and release shoots once", t => {
+  const advance = clock(t);
+  const { send, state, shots, elements, canvas } = setup(t);
+  const target = at(0.5, 380, 200);
+  send("pointermove", ...target);
+  send("pointerdown", ...target);
+  assert.equal(state.power, 0);
+  // Releasing reads the charge at the moment of release.
+  advance(600);
+  send("pointermove", ...at(0.5, 80, 500));
+  assert.deepEqual(state.aim, { x: 1, y: 0 });
+  state.aimMouse();
+  assert.deepEqual(state.aim, { x: 1, y: 0 });
+  send("pointerup", ...target);
+  assert.deepEqual(shots, [[550, 0]]);
+  assert.equal(state.power, 0);
+  assert.equal(canvas.hasPointerCapture(1), false);
+  assert.equal(elements.powerPercent.textContent, "0%");
+  send("pointerup", ...target);
+
+  send("pointerdown", ...target);
+  advance(1800); // Past the maximum and halfway back down.
+  send("pointerup", ...target);
+  send("pointerdown", ...target);
+  advance(3000); // Second rise.
+  send("pointerup", ...target);
+  send("pointerdown", ...target);
+  send("pointerup", ...target); // No charge, no shot.
+  assert.deepEqual(shots, [[550, 0], [550, 0], [550, 0]]);
+});
+
+test("meter updates while charging and right-click or Escape cancel the charge", async t => {
+  const advance = clock(t);
+  const { send, state, shots, elements, canvas, game } = setup(t);
+  const target = at(0.5, 80, 400);
+  send("pointerdown", ...target);
+  advance(300);
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(state.power, 0.25);
+  assert.equal(elements.powerPercent.textContent, "25%");
+  advance(1200);
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(state.power, 0.75);
+  advance(150);
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(state.power, 0.625);
+
+  window.dispatchEvent(Object.assign(new Event("keydown"), { key: "Escape" }));
+  assert.equal(state.power, 0);
+  assert.deepEqual(state.aim, { x: 0, y: 1 });
+  send("pointerup", ...target);
+
+  send("pointerdown", ...target);
+  advance(400);
+  window.dispatchEvent(Object.assign(new Event("pointerdown"), { button: 2 }));
+  send("pointerup", ...target);
+
+  send("pointerdown", ...target);
+  advance(400);
+  canvas.dispatchEvent(Object.assign(new Event("pointermove"), {
+    clientX: target[0], clientY: target[1], pointerType: "mouse", pointerId: 1, buttons: 3,
+  }));
+  send("pointerup", ...target);
+
+  send("pointerdown", ...target);
+  advance(400);
+  game.ready = false; // Ball in hand or another player's turn.
+  send("pointerup", ...target);
+  assert.equal(shots.length, 0);
 });
 
 test("touch aims toward the target and fires once only on confirmation", t => {

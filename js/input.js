@@ -2,6 +2,7 @@ import { CANVAS_W, CANVAS_H, PLAY_LEFT, PLAY_RIGHT, PLAY_TOP, PLAY_BOTTOM, POCKE
 
 const MAX_DRAG = 130; // CSS pixels, independent of canvas resolution
 export const MAX_SHOT_SPEED = 1100;
+const CHARGE_MS = 1200; // Time from 0 to full power; then the meter bounces back.
 
 export function createInput(canvas, getCueBall, canShoot, onShoot, invalidate = () => {}) {
   const controls = document.getElementById("touchControls");
@@ -30,7 +31,12 @@ export function createInput(canvas, getCueBall, canShoot, onShoot, invalidate = 
     shoot.disabled = !touch || !state.aim || !!pointer;
   }
 
+  let timer = null;
+  let hover = null;
+
   function releasePointer() {
+    if (timer !== null) clearInterval(timer);
+    timer = null;
     const id = pointer?.id;
     pointer = null;
     if (id != null && canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
@@ -56,25 +62,51 @@ export function createInput(canvas, getCueBall, canShoot, onShoot, invalidate = 
     return cue && !cue.potted && canShoot() ? cue : null;
   }
 
+  function aimMouse() {
+    if (touch || pointer || !hover) return;
+    const cue = readyCue();
+    if (!cue) return;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const dx = (hover.x - rect.left) * canvas.width / rect.width - cue.x;
+    const dy = (hover.y - rect.top) * canvas.height / rect.height - cue.y;
+    const length = Math.hypot(dx, dy);
+    if (length > 1) state.aim = { x: dx / length, y: dy / length };
+  }
+  state.aimMouse = aimMouse;
+
+  function chargePower() {
+    const phase = ((performance.now() - pointer.start) / CHARGE_MS) % 2;
+    return phase <= 1 ? phase : 2 - phase;
+  }
+
   function updateAim(evt, cue) {
-    const { rect, x, y } = pointer;
-    // Touch points at the target. A mouse pull can start anywhere, even
-    // when there's no space behind the cue ball to pull back at full power.
-    const dx = touch ? evt.clientX - rect.left - cue.x * rect.width / canvas.width : x - evt.clientX;
-    const dy = touch ? evt.clientY - rect.top - cue.y * rect.height / canvas.height : y - evt.clientY;
+    const { rect } = pointer;
+    // Touch points at the target.
+    const dx = evt.clientX - rect.left - cue.x * rect.width / canvas.width;
+    const dy = evt.clientY - rect.top - cue.y * rect.height / canvas.height;
     const distance = Math.hypot(dx, dy);
     const vx = dx * canvas.width / rect.width;
     const vy = dy * canvas.height / rect.height;
     const length = Math.hypot(vx, vy);
-    state.aim = distance > (touch ? 2 : 6) ? { x: vx / length, y: vy / length } : null;
-    state.power = !state.aim ? 0 : touch ? slider.value / 100 : Math.min(distance / MAX_DRAG, 1);
+    state.aim = distance > 2 ? { x: vx / length, y: vy / length } : null;
+    state.power = !state.aim ? 0 : slider.value / 100;
   }
 
   function fire() {
     const { aim, power } = state;
-    const allowed = aim && readyCue();
+    const allowed = aim && readyCue() && (touch || power > 0);
     reset();
     if (allowed) onShoot(aim.x * power * MAX_SHOT_SPEED, aim.y * power * MAX_SHOT_SPEED);
+  }
+
+  function cancelCharge() {
+    if (!pointer || touch) return false;
+    releasePointer();
+    state.power = 0;
+    updateControls();
+    invalidate();
+    return true;
   }
 
   canvas.addEventListener("pointerdown", (evt) => {
@@ -84,29 +116,59 @@ export function createInput(canvas, getCueBall, canShoot, onShoot, invalidate = 
     setTouchMode(evt.pointerType === "touch" || evt.pointerType === "pen");
     const cue = readyCue();
     if (!cue || !rect.width || !rect.height) return reset();
+    if (!touch) {
+      hover = { x: evt.clientX, y: evt.clientY };
+      aimMouse();
+      if (!state.aim) return reset();
+    }
     try {
       canvas.setPointerCapture(evt.pointerId);
     } catch {
       // A pointer may already have been cancelled by the browser.
       return reset();
     }
-    pointer = { id: evt.pointerId, x: evt.clientX, y: evt.clientY, rect };
-    updateAim(evt, cue);
+    pointer = { id: evt.pointerId, rect, start: performance.now() };
+    if (touch) updateAim(evt, cue);
+    else {
+      state.power = 0;
+      timer = setInterval(() => {
+        if (!pointer || !readyCue()) return reset();
+        state.power = chargePower();
+        updatePercent();
+        invalidate();
+      }, 16);
+    }
     updateControls();
     invalidate();
   });
 
   function track(evt) {
-    if (evt.pointerId !== pointer?.id) return;
+    if (evt.pointerId !== pointer?.id) {
+      if (!pointer && evt.type === "pointermove" && evt.pointerType === "mouse") {
+        setTouchMode(false);
+        hover = { x: evt.clientX, y: evt.clientY };
+        const before = state.aim;
+        aimMouse();
+        if (state.aim || before) invalidate();
+      }
+      return;
+    }
     const cue = readyCue();
     if (!cue) return reset();
+    if (!touch) {
+      // An additional button pressed while the left one is held arrives as a move.
+      if (evt.buttons & 2) return void cancelCharge();
+      if (evt.type === "pointerup") {
+        state.power = chargePower();
+        hover = { x: evt.clientX, y: evt.clientY };
+        return fire();
+      }
+      return; // Keep the aim locked while charging.
+    }
     updateAim(evt, cue);
     if (evt.type === "pointerup") {
-      if (!touch) return fire();
       releasePointer();
       updateControls();
-    } else if (!touch) {
-      updatePercent();
     }
     invalidate();
   }
@@ -120,6 +182,20 @@ export function createInput(canvas, getCueBall, canShoot, onShoot, invalidate = 
   canvas.addEventListener("pointercancel", cancel);
   canvas.addEventListener("lostpointercapture", cancel);
   window.addEventListener("blur", reset);
+  window.addEventListener("pointerdown", (evt) => {
+    if (evt.button === 2) cancelCharge();
+  }, true);
+  window.addEventListener("keydown", (evt) => {
+    if (evt.key === "Escape" && cancelCharge()) {
+      evt.preventDefault();
+      evt.stopPropagation();
+    }
+  }, true);
+  canvas.addEventListener("contextmenu", (evt) => {
+    if (touch) return;
+    evt.preventDefault();
+    cancelCharge();
+  });
   coarse.addEventListener("change", (evt) => setTouchMode(evt.matches));
   slider.addEventListener("input", () => {
     if (touch && state.aim) state.power = slider.value / 100;
