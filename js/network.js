@@ -195,6 +195,21 @@ export function sendCorrection(code, playerId, balls, nextTurn, extra = {}) {
   return update(roomRef(code), updates);
 }
 
+export async function rejoinRoom(code, playerId, name) {
+  await ensureSignedIn();
+  const snap = await get(roomRef(code));
+  if (!snap.exists()) throw new Error("Esa sala no existe.");
+  const room = snap.val();
+  const occupant = room.players?.[playerId];
+  if (occupant && name && occupant.name && occupant.name !== name) {
+    throw new Error("Ese asiento ya está ocupado.");
+  }
+  const seatName = name || occupant?.name || "Jugador";
+  await update(ref(db, "rooms/" + code + "/players"), { [playerId]: { name: seatName } });
+  onDisconnect(ref(db, "rooms/" + code + "/players/" + playerId)).remove();
+  return { code, playerId, rackOrder: room.rackOrder, name: seatName, status: room.status };
+}
+
 export async function leaveRoom(code, playerId) {
   try {
     await remove(ref(db, `rooms/${code}/players/${playerId}`));

@@ -64,7 +64,15 @@ let scratchedThisShot = false;
 let awaitingRespawn = false;
 
 // multiplayer state (null when playing locally)
-let mp = null; // { code, playerId, unsubscribe, currentTurn, opponentGone, myName, opponentName }
+let mp = null;
+const SEAT_KEY = "billar-seat";
+function rememberSeat() {
+  if (!mp) return;
+  sessionStorage.setItem(SEAT_KEY, JSON.stringify({ code: mp.code, playerId: mp.playerId, name: mp.myName }));
+}
+function forgetSeat() {
+  sessionStorage.removeItem(SEAT_KEY);
+} // { code, playerId, unsubscribe, currentTurn, opponentGone, myName, opponentName }
 let net = null; // network module, loaded eagerly at startup (see initNetwork below)
 
 const SLOT_ORDER = ["p1", "p2", "p3", "p4"];
@@ -818,6 +826,7 @@ document.getElementById("btnCreateRoom").addEventListener("click", async () => {
   try {
     const { code, playerId, rackOrder, name } = await net.createRoom();
     mp = { code, playerId, currentTurn: "p1", myScore: 0, rackOrderShared: rackOrder, opponentGone: false, myName: name, opponentName: null, players: { [playerId]: { name } }, lastScores: null, groups: {} };
+    rememberSeat();
     roomCodeBigEl.textContent = code;
     screen("mpWaiting");
 
@@ -841,6 +850,7 @@ document.getElementById("btnJoinRoom").addEventListener("click", async () => {
   try {
     const { code: roomCode, playerId, rackOrder, name } = await net.joinRoom(code);
     mp = { code: roomCode, playerId, currentTurn: "p1", myScore: 0, rackOrderShared: rackOrder, opponentGone: false, myName: name, opponentName: null, players: { [playerId]: { name } }, lastScores: null, groups: {} };
+    rememberSeat();
     startMultiplayerGame();
   } catch (e) {
     console.error(e);
@@ -855,6 +865,7 @@ document.getElementById("btnCancelWaiting").addEventListener("click", () => {
     net.leaveRoom(mp.code, mp.playerId);
     mp = null;
   }
+  forgetSeat();
   screen("mpLobby");
 });
 
@@ -864,6 +875,7 @@ leaveRoomBtn.addEventListener("click", () => {
     net.leaveRoom(mp.code, mp.playerId);
     mp = null;
   }
+  forgetSeat();
   mpStatusBlockEl.classList.add("hidden");
   waitingSkullsEl.classList.add("hidden");
   resetBtn.classList.remove("hidden");
@@ -900,7 +912,10 @@ function startMultiplayerGame() {
       settleWatcher.armForLocalShot(false);
     },
     onCorrection: (correction) => {
-      if (!correction || correction.by === mp.playerId) return;
+      if (!correction) return;
+      // After a reload the latest snapshot may be our own correction.
+      if (correction.by === mp.playerId && !mp.resync) return;
+      mp.resync = false;
       applyCorrection(correction.balls);
       if (correction.ballInHand && mp.currentTurn === mp.playerId && !gameCompleted) {
         beginBallInHand(() => {
@@ -946,3 +961,32 @@ btnMusicToggle.addEventListener("click", () => {
   const playing = toggleMusic();
   btnMusicToggle.setAttribute("aria-pressed", String(playing));
 });
+
+async function tryRejoinSeat() {
+  let seat = null;
+  try { seat = JSON.parse(sessionStorage.getItem(SEAT_KEY) || "null"); } catch { seat = null; }
+  if (!seat || !seat.code || !seat.playerId) return;
+  try {
+    await initNetwork();
+    const joined = await net.rejoinRoom(seat.code, seat.playerId, seat.name);
+    mp = { code: joined.code, playerId: joined.playerId, currentTurn: "p1", myScore: 0, rackOrderShared: joined.rackOrder, opponentGone: false, myName: joined.name, opponentName: null, players: { [joined.playerId]: { name: joined.name } }, lastScores: null, groups: {}, resync: true };
+    rememberSeat();
+    titleScreenEl.classList.add("hidden");
+    clearInterval(titleMouthTimer);
+    if (joined.status === "waiting") {
+      roomCodeBigEl.textContent = joined.code;
+      screen("mpWaiting");
+      mp.unsubscribe = net.listenRoom(joined.code, {
+        onStatus: (status) => {
+          if (status === "playing") startMultiplayerGame();
+        },
+      });
+    } else {
+      startMultiplayerGame();
+    }
+  } catch (e) {
+    console.error(e);
+    forgetSeat();
+  }
+}
+tryRejoinSeat();
