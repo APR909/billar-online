@@ -385,3 +385,36 @@ test("finished games clear disconnect status and allow a rematch vote", async ()
   await until(() => ui.online.status() === "");
   await a.net.leaveRoom(code, "p1");
 });
+
+test("creating a room deletes this browser's abandoned rooms older than 15 minutes", async () => {
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: key => store.has(key) ? store.get(key) : null,
+    setItem: (key, value) => store.set(key, String(value)),
+  };
+  const a = await client("sweep-a");
+  const old = await a.net.createRoom();
+  const recent = await a.net.createRoom();
+  await a.net.leaveRoom(old.code, "p1").catch(() => {});
+  // Recreate abandoned rooms directly, since leaving deletes them.
+  const stamp = Date.now();
+  const put = async (code, age) => {
+    const body = {
+      createdAt: stamp - age,
+      players: { p1: { uid: "sweep-a", name: "Jugador 1", presence: { disconnectedAt: stamp - age } } },
+      game: { round: 1, seq: 0, scores: { p1: 0, p2: 0 }, turn: "p1", rackOrder: "0123456789abcd" },
+    };
+    const res = await fetch("http://127.0.0.1:19007/rooms/" + code + ".json?ns=demo-billar-network", {
+      method: "PUT", headers: { Authorization: "Bearer owner", "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error("seed " + res.status + " " + await res.text());
+  };
+  await put(old.code, 16 * 60 * 1000);
+  await put(recent.code, 2 * 60 * 1000);
+  store.set("billar-room-history", JSON.stringify([{ code: recent.code }, { code: old.code }]));
+  const next = await a.net.createRoom();
+  await until(async () => (await a.db.ref("rooms/" + old.code).once("value")).val() === null);
+  assert.equal((await a.db.ref("rooms/" + recent.code).once("value")).val() !== null, true);
+  assert.equal((await a.db.ref("rooms/" + next.code).once("value")).val() !== null, true);
+  await a.net.leaveRoom(next.code, "p1");
+});

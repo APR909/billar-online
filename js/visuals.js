@@ -33,6 +33,8 @@ export function initEffectsToggle(button) {
 }
 
 const flares = [];
+const bursts = [];
+const BURST_MS = 900;
 
 export function flarePocket(x, y) {
   let best = POCKETS[0];
@@ -41,7 +43,58 @@ export function flarePocket(x, y) {
     const d = Math.hypot(p.x - x, p.y - y);
     if (d < bestD) { bestD = d; best = p; }
   }
-  flares.push({ x: best.x, y: best.y, t: performance.now() });
+  const t = performance.now();
+  flares.push({ x: best.x, y: best.y, t });
+  if (!effectsEnabled()) return;
+  const flames = Array.from({ length: 6 }, (_, i) => ({
+    dx: (i - 2.5) * best.r * 0.22,
+    h: best.r * (1.6 + (i % 3) * 0.45),
+    w: best.r * (0.32 + (i % 2) * 0.1),
+    delay: i * 28,
+  }));
+  const embers = Array.from({ length: 8 }, (_, i) => ({
+    dx: ((i % 4) - 1.5) * 6,
+    vx: ((i % 5) - 2) * 18,
+    vy: -(70 + (i % 4) * 28),
+    size: 2.4 + (i % 3) * 0.8,
+  }));
+  bursts.push({ x: best.x, y: best.y, t, flames, embers });
+  if (bursts.length > 4) bursts.shift();
+}
+
+function drawBursts(ctx, now) {
+  for (const burst of bursts) {
+    const age = now - burst.t;
+    if (age > BURST_MS) continue;
+    const k = age / BURST_MS;
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    for (const flame of burst.flames) {
+      const local = Math.max(0, age - flame.delay) / (BURST_MS - flame.delay);
+      if (local <= 0 || local >= 1) continue;
+      const rise = local * flame.h;
+      const fade = 1 - local;
+      const x = burst.x + flame.dx;
+      const y = burst.y - rise;
+      ctx.beginPath();
+      ctx.moveTo(x, y + flame.w);
+      ctx.quadraticCurveTo(x + flame.w, y, x, y - flame.h * 0.45 * fade);
+      ctx.quadraticCurveTo(x - flame.w, y, x, y + flame.w);
+      ctx.fillStyle = "rgba(255, " + Math.round(90 + 110 * fade) + ", 30, " + (0.75 * fade) + ")";
+      ctx.fill();
+    }
+    for (const ember of burst.embers) {
+      const fade = 1 - k;
+      const x = burst.x + ember.dx + ember.vx * k;
+      const y = burst.y + ember.vy * k;
+      ctx.beginPath();
+      ctx.fillStyle = "rgba(255, 190, 70, " + (0.9 * fade) + ")";
+      ctx.arc(x, y, ember.size * fade, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+  for (let i = bursts.length - 1; i >= 0; i--) if (now - bursts[i].t > BURST_MS) bursts.splice(i, 1);
 }
 
 function roundRect(ctx, x, y, w, h, r) {
@@ -138,6 +191,7 @@ export function drawTableEffects(ctx, now) {
     ctx.restore();
   }
   for (let i = flares.length - 1; i >= 0; i--) if (now - flares[i].t > 800) flares.splice(i, 1);
+  if (on) drawBursts(ctx, now);
 }
 
 export function startTableEffects(table, isActive) {
@@ -244,7 +298,7 @@ export function startSoulPool(canvas) {
       }
       return;
     }
-    raf = requestAnimationFrame(frame);
+    raf = setTimeout(() => frame(performance.now()), 1000 / fps);
     canvas.dataset.cleared = "0";
     if (now - last < 1000 / fps) return;
     const dt = Math.min(0.08, (now - last) / 1000 || 0.033);
@@ -271,8 +325,8 @@ export function startSoulPool(canvas) {
   }
 
   function restart() {
-    cancelAnimationFrame(raf);
-    raf = requestAnimationFrame(frame);
+    clearTimeout(raf);
+    raf = setTimeout(() => frame(performance.now()), 0);
   }
   resize();
   window.addEventListener("resize", resize);
