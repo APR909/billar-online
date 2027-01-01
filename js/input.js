@@ -62,8 +62,14 @@ export function createInput(canvas, getCueBall, canShoot, onShoot) {
     state.power = 0;
   }
 
+  function cancel() {
+    if (!state.dragging) return;
+    state.dragging = false;
+    state.power = 0;
+  }
+
   canvas.addEventListener("pointerup", release);
-  canvas.addEventListener("pointercancel", release);
+  canvas.addEventListener("pointercancel", cancel);
 
   return state;
 }
