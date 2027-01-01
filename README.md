@@ -10,7 +10,7 @@ El cliente usa el proyecto indicado en `js/firebase-config.js`, incluso al servi
 
 ## Cómo jugar
 
-- **Ratón:** arrastra hacia atrás sobre la mesa y suelta. La distancia de arrastre se mide en píxeles de pantalla. La guía muestra el primer contacto, la dirección de la bola golpeada o el rebote.
+- **Ratón:** mueve el ratón para apuntar hacia el cursor. Mantén pulsado el botón izquierdo sobre la mesa para cargar potencia y suéltalo para tirar. El medidor sube y baja entre 0 y 100 %, y la dirección queda fija durante la carga. Clic derecho o Esc cancela la carga. La guía muestra el primer contacto, la dirección de la bola golpeada o el rebote.
 - **Pantalla táctil:** toca el objetivo o desliza para apuntar. Ajusta la potencia y pulsa **Tirar**. Levantar el dedo de la mesa no dispara.
 - **Contrarreloj:** vacía la mesa en cualquier orden. El mejor tiempo se guarda en este navegador aunque no envíes el resultado al ranking.
 - **Dos jugadores, CPU y online:** bola 8 con las reglas simplificadas descritas en **Reglas y controles**. Tras una falta, el rival toca un espacio libre para colocar la blanca. La CPU busca tiros directos y, si no encuentra uno, intenta alcanzar una bola legal.

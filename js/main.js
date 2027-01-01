@@ -102,7 +102,7 @@ function updateStatus() {
     isCPU() ? "La CPU está apuntando…" :
     !myTurn ? "Esperando el tiro de tu rival…" :
     touch ? "Toca para apuntar, ajusta la potencia y pulsa Tirar." :
-    "Arrastra hacia atrás desde la blanca y suelta para tirar.");
+    "Mueve el ratón para apuntar, mantén pulsado para cargar y suelta para tirar. Clic derecho o Esc cancela.");
   el("undoBtn").disabled = !undo || Boolean(game.shot || game.gameOver);
   el("pauseBtn").disabled = Boolean(game.gameOver);
 }
@@ -144,6 +144,7 @@ canvas.addEventListener("pointerdown", event => {
   moveGhost(event);
   if (!game.place(ghost.x, ghost.y)) return;
   ghost = null;
+  input.reset();
   if (game.mode === "online") online.place(game.positions());
   refresh();
 });
@@ -241,6 +242,7 @@ function render(now) {
   }
   drawTable(ctx);
   for (const ball of game.balls) ball.draw(ctx);
+  input.aimMouse();
   if (canShoot()) drawAim(ctx, game.cue, input, game.turn === "p2" ? "#4DD0FF" : "#caa06a", game.balls);
   if (ghost && game.ballInHand && canAct()) {
     ctx.beginPath();
