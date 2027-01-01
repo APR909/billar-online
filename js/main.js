@@ -259,6 +259,9 @@ function onPot(ball) {
 function respawnCueIfNeeded() {
   if (awaitingRespawn && isSettled(balls) && !placingCueBall) {
     awaitingRespawn = false;
+    // In classic online rules the shooter reports the foul and the opponent
+    // gets ball in hand, so don't start placement here.
+    if (mp && classicRulesActive()) return;
     beginBallInHand();
   }
 }
@@ -422,19 +425,20 @@ const settleWatcher = (() => {
         const nextTurn = continueShooting ? mp.playerId : nextActiveTurn(mp.playerId);
         mp.currentTurn = nextTurn;
 
-        const finishTurn = () => {
-          net.sendCorrection(mp.code, mp.playerId, snapshot(), nextTurn, {
-            groups: groupsChanged ? mp.groups : undefined,
-            foul: foul ? { by: mp.playerId, reason: foulReason, ts: Date.now() } : null,
-          });
-          updateTurnUI();
-        };
-
         if (foul) {
-          beginBallInHand(finishTurn);
-        } else {
-          finishTurn();
+          // Ball in hand belongs to the opponent: lift the cue ball, pass the
+          // turn now, and let the opponent place it and sync the position.
+          cue.potted = true;
+          cue.vx = 0;
+          cue.vy = 0;
+          flashScratch();
         }
+        net.sendCorrection(mp.code, mp.playerId, snapshot(), nextTurn, {
+          groups: groupsChanged ? mp.groups : undefined,
+          foul: foul ? { by: mp.playerId, reason: foulReason, ts: Date.now() } : null,
+          ballInHand: foul,
+        });
+        updateTurnUI();
         return;
       }
 
@@ -892,6 +896,12 @@ function startMultiplayerGame() {
     onCorrection: (correction) => {
       if (!correction || correction.by === mp.playerId) return;
       applyCorrection(correction.balls);
+      if (correction.ballInHand && mp.currentTurn === mp.playerId && !gameCompleted) {
+        beginBallInHand(() => {
+          const placed = balls.map((b) => ({ x: Math.round(b.x * 100) / 100, y: Math.round(b.y * 100) / 100, potted: b.potted }));
+          net.sendCorrection(mp.code, mp.playerId, placed, mp.currentTurn, { ballInHand: false });
+        });
+      }
     },
     onPlayers: (players) => {
       if (!players) return;
