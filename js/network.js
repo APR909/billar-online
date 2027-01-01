@@ -213,13 +213,15 @@ export async function submitScore(name, timeMs) {
   });
 }
 
-export function listenLeaderboard(callback, max = 10) {
+export async function listenLeaderboard(callback, max = 10, onError) {
+  // The leaderboard query needs an authenticated session, same as rooms.
+  await ensureSignedIn();
   const q = query(ref(db, "leaderboard"), orderByChild("timeMs"), limitToFirst(max));
   const unsub = onValue(q, (snap) => {
     const rows = [];
     snap.forEach((child) => rows.push({ id: child.key, ...child.val() }));
     rows.sort((a, b) => a.timeMs - b.timeMs);
     callback(rows);
-  });
+  }, (err) => onError?.(err));
   return unsub;
 }

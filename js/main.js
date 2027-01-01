@@ -652,9 +652,50 @@ function initNetwork() {
   return netReadyPromise;
 }
 
-initNetwork()
-  .then(() => net.listenLeaderboard(renderLeaderboard))
-  .catch(() => {});
+const LEADERBOARD_TIMEOUT_MS = 10000;
+let leaderboardUnsub = null;
+let leaderboardTimer = 0;
+let leaderboardLoaded = false;
+
+function showLeaderboardError() {
+  leaderboardLoaded = false;
+  leaderboardListEl.innerHTML =
+    '<li class="leaderboard-empty">No se pudo cargar el ranking. <button type="button" id="btnLeaderboardRetry" class="btn-text">Reintentar</button></li>';
+  document.getElementById("btnLeaderboardRetry").addEventListener("click", loadLeaderboard);
+}
+
+async function loadLeaderboard() {
+  clearTimeout(leaderboardTimer);
+  leaderboardUnsub?.();
+  leaderboardUnsub = null;
+  leaderboardLoaded = false;
+  leaderboardListEl.innerHTML = '<li class="leaderboard-empty">Cargando…</li>';
+  leaderboardTimer = setTimeout(() => {
+    if (!leaderboardLoaded) showLeaderboardError();
+  }, LEADERBOARD_TIMEOUT_MS);
+  try {
+    const mod = await initNetwork();
+    const unsub = await mod.listenLeaderboard(
+      (rows) => {
+        leaderboardLoaded = true;
+        clearTimeout(leaderboardTimer);
+        renderLeaderboard(rows);
+      },
+      10,
+      (err) => {
+        console.error(err);
+        clearTimeout(leaderboardTimer);
+        showLeaderboardError();
+      }
+    );
+    leaderboardUnsub = typeof unsub === "function" ? unsub : null;
+  } catch (e) {
+    clearTimeout(leaderboardTimer);
+    showLeaderboardError();
+  }
+}
+
+loadLeaderboard();
 
 const COLLISION_SOUND_MIN_SPEED = 25;
 let firstContactBall = null; // which ball the cue touched first this shot — needed for foul detection
