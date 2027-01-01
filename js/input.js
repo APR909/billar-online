@@ -157,8 +157,8 @@ export function drawAim(ctx, cue, state, stickColor = "#caa06a", balls = []) {
     const ox = hit.ball.x - hitX;
     const oy = hit.ball.y - hitY;
     const oLen = Math.hypot(ox, oy) || 1;
-    const onx = -ox / oLen; // points from contact point away through the object ball
-    const ony = -oy / oLen;
+    const onx = ox / oLen; // from the contact point through the object ball, away from the cue ball
+    const ony = oy / oLen;
     ctx.save();
     ctx.setLineDash([5, 7]);
     ctx.strokeStyle = "rgba(120,255,170,0.7)";
