@@ -26,6 +26,8 @@ export function createInput(canvas, getCueBall, canShoot, onShoot) {
     const cue = getCueBall();
     if (!cue || cue.potted) return;
     const p = toCanvasCoords(evt);
+    // Instructions: drag from the cue ball. Ignore presses far from it.
+    if (Math.hypot(p.x - cue.x, p.y - cue.y) > cue.r * 6) return;
     state.dragging = true;
     state.dragX = p.x;
     state.dragY = p.y;

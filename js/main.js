@@ -125,6 +125,8 @@ function newGame(rackOrder) {
   scratchedThisShot = false;
   firstContactBall = null;
   awaitingRespawn = false;
+  placingCueBall = false;
+  placingCueOnComplete = null;
   matchStartTime = performance.now();
   matchElapsedFrozen = null;
   gameCompleted = false;
@@ -851,6 +853,13 @@ document.getElementById("btnCreateRoom").addEventListener("click", async () => {
     console.error(e);
     lobbyStatusEl.textContent = e.message || "Error al crear la sala.";
     lobbyStatusEl.className = "lobby-status error";
+  }
+});
+
+joinCodeInput.addEventListener("keydown", (evt) => {
+  if (evt.key === "Enter") {
+    evt.preventDefault();
+    document.getElementById("btnJoinRoom").click();
   }
 });
 
