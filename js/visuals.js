@@ -1,13 +1,16 @@
 import { CANVAS_W, CANVAS_H, RAIL, POCKETS, getTableBase } from "./table.js";
 
 const EFFECTS_KEY = "billar-effects";
+let enabled = true;
+try { enabled = localStorage.getItem(EFFECTS_KEY) !== "off"; } catch {}
 
 export function effectsEnabled() {
-  return localStorage.getItem(EFFECTS_KEY) !== "off";
+  return enabled;
 }
 
 export function setEffectsEnabled(on) {
-  localStorage.setItem(EFFECTS_KEY, on ? "on" : "off");
+  enabled = on;
+  try { localStorage.setItem(EFFECTS_KEY, on ? "on" : "off"); } catch {}
   document.documentElement.classList.toggle("effects-off", !on);
   document.documentElement.classList.toggle("effects-reduced", matchMedia("(prefers-reduced-motion: reduce)").matches);
 }
@@ -195,15 +198,14 @@ export function startSoulPool(canvas) {
   }
 
   function frame(now) {
-    raf = requestAnimationFrame(frame);
-    if (document.hidden) return;
-    if (!effectsEnabled()) {
+    if (document.hidden || !effectsEnabled() || document.body.classList.contains("playing")) {
       if (canvas.dataset.cleared !== "1") {
         ctx.clearRect(0, 0, w, h);
         canvas.dataset.cleared = "1";
       }
       return;
     }
+    raf = requestAnimationFrame(frame);
     canvas.dataset.cleared = "0";
     if (now - last < 1000 / fps) return;
     const dt = Math.min(0.08, (now - last) / 1000 || 0.033);
@@ -229,8 +231,16 @@ export function startSoulPool(canvas) {
     }
   }
 
+  function restart() {
+    cancelAnimationFrame(raf);
+    raf = requestAnimationFrame(frame);
+  }
   resize();
   window.addEventListener("resize", resize);
-  raf = requestAnimationFrame(frame);
-  return () => cancelAnimationFrame(raf);
+  document.addEventListener("visibilitychange", restart);
+  const changes = new MutationObserver(restart);
+  for (const node of [document.body, document.documentElement]) {
+    changes.observe(node, { attributes: true, attributeFilter: ["class"] });
+  }
+  restart();
 }

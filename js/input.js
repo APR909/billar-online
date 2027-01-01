@@ -1,200 +1,236 @@
-import { PLAY_LEFT, PLAY_RIGHT, PLAY_TOP, PLAY_BOTTOM } from "./table.js";
+import { CANVAS_W, CANVAS_H, PLAY_LEFT, PLAY_RIGHT, PLAY_TOP, PLAY_BOTTOM, POCKETS } from "./table.js";
 
-const MAX_DRAG = 130;      // px of drag = full power
-export const MAX_SHOT_SPEED = 900; // px/s at full power
+const MAX_DRAG = 130; // CSS pixels, independent of canvas resolution
+export const MAX_SHOT_SPEED = 1100;
 
-export function createInput(canvas, getCueBall, canShoot, onShoot) {
+export function createInput(canvas, getCueBall, canShoot, onShoot, invalidate = () => {}) {
+  const controls = document.getElementById("touchControls");
+  const slider = document.getElementById("powerSlider");
+  const percent = document.getElementById("powerPercent");
+  const shoot = document.getElementById("shootBtn");
+  const coarse = window.matchMedia("(pointer: coarse)");
+  let touch = coarse.matches;
+  let pointer = null;
   const state = {
-    dragging: false,
-    dragX: 0,
-    dragY: 0,
+    // The aiming pose stays active while a touch shot awaits confirmation.
+    get dragging() { return pointer !== null || state.aim !== null; },
+    aim: null,
     power: 0,
+    reset,
   };
 
-  function toCanvasCoords(evt) {
-    const rect = canvas.getBoundingClientRect();
-    const scaleX = canvas.width / rect.width;
-    const scaleY = canvas.height / rect.height;
-    return {
-      x: (evt.clientX - rect.left) * scaleX,
-      y: (evt.clientY - rect.top) * scaleY,
-    };
+  function updatePercent() {
+    const text = `${touch ? slider.value : Math.round(state.power * 100)}%`;
+    if (percent.textContent !== text) percent.textContent = text;
+  }
+
+  function updateControls() {
+    controls.classList.toggle("hidden", !touch);
+    updatePercent();
+    shoot.disabled = !touch || !state.aim || !!pointer;
+  }
+
+  function releasePointer() {
+    const id = pointer?.id;
+    pointer = null;
+    if (id != null && canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+  }
+
+  function reset() {
+    const changed = state.dragging;
+    releasePointer();
+    state.aim = null;
+    state.power = 0;
+    updateControls();
+    if (changed) invalidate();
+  }
+
+  function setTouchMode(enabled) {
+    if (enabled === touch) return;
+    touch = enabled;
+    reset();
+  }
+
+  function readyCue() {
+    const cue = getCueBall();
+    return cue && !cue.potted && canShoot() ? cue : null;
+  }
+
+  function updateAim(evt, cue) {
+    const { rect, x, y } = pointer;
+    // Touch points at the target. A mouse pull can start anywhere, even
+    // when there's no space behind the cue ball to pull back at full power.
+    const dx = touch ? evt.clientX - rect.left - cue.x * rect.width / canvas.width : x - evt.clientX;
+    const dy = touch ? evt.clientY - rect.top - cue.y * rect.height / canvas.height : y - evt.clientY;
+    const distance = Math.hypot(dx, dy);
+    const vx = dx * canvas.width / rect.width;
+    const vy = dy * canvas.height / rect.height;
+    const length = Math.hypot(vx, vy);
+    state.aim = distance > (touch ? 2 : 6) ? { x: vx / length, y: vy / length } : null;
+    state.power = !state.aim ? 0 : touch ? slider.value / 100 : Math.min(distance / MAX_DRAG, 1);
+  }
+
+  function fire() {
+    const { aim, power } = state;
+    const allowed = aim && readyCue();
+    reset();
+    if (allowed) onShoot(aim.x * power * MAX_SHOT_SPEED, aim.y * power * MAX_SHOT_SPEED);
   }
 
   canvas.addEventListener("pointerdown", (evt) => {
-    if (!canShoot()) return;
-    const cue = getCueBall();
-    if (!cue || cue.potted) return;
-    const p = toCanvasCoords(evt);
-    // Instructions: drag from the cue ball. Ignore presses far from it.
-    if (Math.hypot(p.x - cue.x, p.y - cue.y) > cue.r * 6) return;
-    state.dragging = true;
-    state.dragX = p.x;
-    state.dragY = p.y;
-    state.power = 0;
-    canvas.setPointerCapture(evt.pointerId);
-  });
-
-  canvas.addEventListener("pointermove", (evt) => {
-    if (!state.dragging) return;
-    const p = toCanvasCoords(evt);
-    state.dragX = p.x;
-    state.dragY = p.y;
-
-    const cue = getCueBall();
-    const dx = state.dragX - cue.x;
-    const dy = state.dragY - cue.y;
-    const dragDist = Math.min(Math.hypot(dx, dy), MAX_DRAG);
-    state.power = dragDist / MAX_DRAG;
-  });
-
-  function release() {
-    if (!state.dragging) return;
-    state.dragging = false;
-    const cue = getCueBall();
-    const dx = cue.x - state.dragX;
-    const dy = cue.y - state.dragY;
-    const dist = Math.hypot(dx, dy);
-    if (dist > 6 && state.power > 0.05) {
-      const dirX = dx / dist;
-      const dirY = dy / dist;
-      const speed = state.power * MAX_SHOT_SPEED;
-      onShoot(dirX * speed, dirY * speed);
+    if (pointer || !evt.isPrimary || evt.button !== 0) return;
+    // Snapshot before revealing controls on a hybrid screen can move the table.
+    const rect = canvas.getBoundingClientRect();
+    setTouchMode(evt.pointerType === "touch" || evt.pointerType === "pen");
+    const cue = readyCue();
+    if (!cue || !rect.width || !rect.height) return reset();
+    try {
+      canvas.setPointerCapture(evt.pointerId);
+    } catch {
+      // A pointer may already have been cancelled by the browser.
+      return reset();
     }
-    state.power = 0;
+    pointer = { id: evt.pointerId, x: evt.clientX, y: evt.clientY, rect };
+    updateAim(evt, cue);
+    updateControls();
+    invalidate();
+  });
+
+  function track(evt) {
+    if (evt.pointerId !== pointer?.id) return;
+    const cue = readyCue();
+    if (!cue) return reset();
+    updateAim(evt, cue);
+    if (evt.type === "pointerup") {
+      if (!touch) return fire();
+      releasePointer();
+      updateControls();
+    } else if (!touch) {
+      updatePercent();
+    }
+    invalidate();
   }
 
-  function cancel() {
-    if (!state.dragging) return;
-    state.dragging = false;
-    state.power = 0;
+  function cancel(evt) {
+    if (evt.pointerId === pointer?.id) reset();
   }
 
-  canvas.addEventListener("pointerup", release);
+  canvas.addEventListener("pointermove", track);
+  canvas.addEventListener("pointerup", track);
   canvas.addEventListener("pointercancel", cancel);
+  canvas.addEventListener("lostpointercapture", cancel);
+  window.addEventListener("blur", reset);
+  coarse.addEventListener("change", (evt) => setTouchMode(evt.matches));
+  slider.addEventListener("input", () => {
+    if (touch && state.aim) state.power = slider.value / 100;
+    updateControls();
+    invalidate();
+  });
+  shoot.addEventListener("click", () => {
+    if (touch && !pointer && state.aim) fire();
+  });
+  updateControls();
 
   return state;
 }
 
-/** Casts the cue ball's travel ray forward and finds whichever comes first:
- *  another ball, or a rail. Returns { dist, kind: "ball"|"rail", ball?, wallNormal? }. */
-function raycastAim(cue, dirX, dirY, balls) {
-  let best = { dist: Infinity, kind: null };
+/** First contact of a moving ball's center along a unit direction. */
+export function raycastAim(cue, dirX, dirY, balls, origin = cue) {
+  const wallX = dirX > 0 ? PLAY_RIGHT - cue.r : PLAY_LEFT + cue.r;
+  const wallY = dirY > 0 ? PLAY_BOTTOM - cue.r : PLAY_TOP + cue.r;
+  const tx = dirX ? (wallX - origin.x) / dirX : Infinity;
+  const ty = dirY ? (wallY - origin.y) / dirY : Infinity;
+  let best = { kind: "rail", dist: Math.max(0, Math.min(tx, ty)), vertical: tx < ty };
 
-  // rails — account for the cue ball's own radius offsetting the playable bounds
-  const left = PLAY_LEFT + cue.r;
-  const right = PLAY_RIGHT - cue.r;
-  const top = PLAY_TOP + cue.r;
-  const bottom = PLAY_BOTTOM - cue.r;
-
-  if (dirX > 0) {
-    const d = (right - cue.x) / dirX;
-    if (d > 0 && d < best.dist) best = { dist: d, kind: "rail", wallNormal: { x: -1, y: 0 } };
-  } else if (dirX < 0) {
-    const d = (left - cue.x) / dirX;
-    if (d > 0 && d < best.dist) best = { dist: d, kind: "rail", wallNormal: { x: 1, y: 0 } };
-  }
-  if (dirY > 0) {
-    const d = (bottom - cue.y) / dirY;
-    if (d > 0 && d < best.dist) best = { dist: d, kind: "rail", wallNormal: { x: 0, y: -1 } };
-  } else if (dirY < 0) {
-    const d = (top - cue.y) / dirY;
-    if (d > 0 && d < best.dist) best = { dist: d, kind: "rail", wallNormal: { x: 0, y: 1 } };
+  function entry(circle, radius) {
+    const x = circle.x - origin.x;
+    const y = circle.y - origin.y;
+    const along = x * dirX + y * dirY;
+    const across = x * dirY - y * dirX;
+    if (along <= 0 || Math.abs(across) >= radius) return Infinity;
+    // A touching or slightly overlapping ball is an immediate hit only
+    // when approaching it. Never select the far side of the circle.
+    return Math.max(0, along - Math.sqrt(radius * radius - across * across));
   }
 
-  // other balls — ray vs. circle of radius (ball.r + cue.r) around each ball center
-  for (const b of balls) {
-    if (b === cue || b.potted) continue;
-    const ocx = b.x - cue.x;
-    const ocy = b.y - cue.y;
-    const proj = ocx * dirX + ocy * dirY;
-    if (proj < 0) continue;
-    const combined = b.r + cue.r;
-    const closestSq = ocx * ocx + ocy * ocy - proj * proj;
-    const combinedSq = combined * combined;
-    if (closestSq > combinedSq) continue;
-    const d = proj - Math.sqrt(combinedSq - closestSq);
-    if (d > 0 && d < best.dist) best = { dist: d, kind: "ball", ball: b };
+  for (const ball of balls) {
+    if (ball === cue || ball.potted) continue;
+    const dist = entry(ball, cue.r + ball.r);
+    if (dist < best.dist) best = { kind: "ball", dist, ball };
   }
-
+  for (const pocket of POCKETS) {
+    // Match the center capture threshold used by checkPocket in physics.js.
+    const dist = entry(pocket, pocket.r - cue.r * 0.35);
+    if (dist <= best.dist) best = { kind: "pocket", dist };
+  }
   return best;
 }
 
-export function drawAim(ctx, cue, state, stickColor = "#caa06a", balls = []) {
-  if (!cue || cue.potted) return;
-
-  if (!state.dragging) return;
-
-  const dx = cue.x - state.dragX;
-  const dy = cue.y - state.dragY;
-  const dist = Math.hypot(dx, dy);
-  if (dist < 4) return;
-
-  const dirX = dx / dist;
-  const dirY = dy / dist;
-
-  const hit = raycastAim(cue, dirX, dirY, balls);
-  const travelDist = Math.min(hit.dist, 900);
-  const hitX = cue.x + dirX * travelDist;
-  const hitY = cue.y + dirY * travelDist;
-
-  // aim line (where the cue ball will travel before its first contact)
-  ctx.save();
-  ctx.setLineDash([6, 8]);
-  ctx.strokeStyle = "rgba(228,40,60,0.75)";
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(cue.x + dirX * (cue.r + 4), cue.y + dirY * (cue.r + 4));
-  ctx.lineTo(hitX, hitY);
+function strokeGuide(ctx, color) {
+  // Keep the bright core visible even on 1x phones scaling the table to 300px.
+  const scale = Math.max(1, 0.56 * CANVAS_W / (ctx.canvas.clientWidth || CANVAS_W));
+  ctx.lineWidth = 5 * scale;
+  ctx.strokeStyle = "rgba(10,5,8,0.8)";
   ctx.stroke();
+  ctx.lineWidth = 2.7 * scale;
+  ctx.strokeStyle = color;
+  ctx.stroke();
+}
+
+function guideLine(ctx, origin, dx, dy, start, end, color) {
+  if (end <= start) return;
+  ctx.beginPath();
+  ctx.moveTo(origin.x + dx * start, origin.y + dy * start);
+  ctx.lineTo(origin.x + dx * end, origin.y + dy * end);
+  strokeGuide(ctx, color);
+}
+
+export function drawAim(ctx, cue, state, stickColor = "#caa06a", balls = []) {
+  if (!cue || cue.potted || !state.aim) return;
+  const { x: dirX, y: dirY } = state.aim;
+  const hit = raycastAim(cue, dirX, dirY, balls);
+  const contact = { x: cue.x + dirX * hit.dist, y: cue.y + dirY * hit.dist };
+
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.setLineDash([10, 9]);
+  guideLine(ctx, cue, dirX, dirY, cue.r + 3, hit.dist, "#fff8e7");
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  ctx.arc(contact.x, contact.y, cue.r, 0, Math.PI * 2);
+  strokeGuide(ctx, hit.kind === "pocket" ? "#ff785e" : "#fff8e7");
+
+  ctx.setLineDash([6, 8]);
+  if (hit.kind === "ball") {
+    const { ball } = hit;
+    const dx = ball.x - contact.x;
+    const dy = ball.y - contact.y;
+    const length = Math.hypot(dx, dy);
+    const nx = dx / length;
+    const ny = dy / length;
+    const next = raycastAim(ball, nx, ny, balls);
+    guideLine(ctx, ball, nx, ny, ball.r + 2, Math.min(next.dist, 130), "#82ffbf");
+    // A contact marker remains visible even when there's no room for a line.
+    ctx.beginPath();
+    ctx.arc(contact.x + nx * cue.r, contact.y + ny * cue.r, 4, 0, Math.PI * 2);
+    ctx.fillStyle = "#82ffbf";
+    ctx.fill();
+  } else if (hit.kind === "rail") {
+    const dx = hit.vertical ? -0.9 * dirX : dirX;
+    const dy = hit.vertical ? dirY : -0.9 * dirY;
+    const length = Math.hypot(dx, dy);
+    const rx = dx / length;
+    const ry = dy / length;
+    const next = raycastAim(cue, rx, ry, balls, contact);
+    guideLine(ctx, contact, rx, ry, cue.r, Math.min(next.dist, 140), "#ffd494");
+  }
   ctx.restore();
 
-  if (hit.kind === "ball") {
-    // ghost ball — where the cue ball's center sits at the moment of contact
-    ctx.save();
-    ctx.setLineDash([]);
-    ctx.strokeStyle = "rgba(243,239,234,0.6)";
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.arc(hitX, hitY, cue.r, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-
-    // predicted object-ball travel direction: straight out from its own
-    // center, through the contact point
-    const ox = hit.ball.x - hitX;
-    const oy = hit.ball.y - hitY;
-    const oLen = Math.hypot(ox, oy) || 1;
-    const onx = ox / oLen; // from the contact point through the object ball, away from the cue ball
-    const ony = oy / oLen;
-    ctx.save();
-    ctx.setLineDash([5, 7]);
-    ctx.strokeStyle = "rgba(120,255,170,0.7)";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(hit.ball.x, hit.ball.y);
-    ctx.lineTo(hit.ball.x + onx * 130, hit.ball.y + ony * 130);
-    ctx.stroke();
-    ctx.restore();
-  } else if (hit.kind === "rail" && hit.dist < 850) {
-    // bank preview — a shorter reflected segment off the rail
-    const n = hit.wallNormal;
-    const dot = dirX * n.x + dirY * n.y;
-    const rx = dirX - 2 * dot * n.x;
-    const ry = dirY - 2 * dot * n.y;
-    ctx.save();
-    ctx.setLineDash([5, 7]);
-    ctx.strokeStyle = "rgba(228,40,60,0.45)";
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(hitX, hitY);
-    ctx.lineTo(hitX + rx * 140, hitY + ry * 140);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // cue stick pulled back opposite the shot direction
-  const pull = Math.min(dist, 130);
+  // Keep the tip visible even with the cue against the cushion.
+  const roomX = dirX > 0 ? cue.x : CANVAS_W - cue.x;
+  const roomY = dirY > 0 ? cue.y : CANVAS_H - cue.y;
+  const room = Math.min(roomX / Math.abs(dirX), roomY / Math.abs(dirY));
+  const pull = state.power * Math.min(MAX_DRAG, Math.max(0, room - cue.r - 56));
   const stickStart = cue.r + 14 + pull;
   const stickEnd = stickStart + 180; // 150 * 1.2 — 20% longer
 
