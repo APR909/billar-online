@@ -196,7 +196,13 @@ canvas.addEventListener("pointermove", (evt) => {
 });
 
 canvas.addEventListener("pointerdown", (evt) => {
-  if (!placingCueBall || !ghostCue.valid) return;
+  if (!placingCueBall) return;
+  // Touch taps have no preceding pointermove, so use the press position itself.
+  const p = toCanvasCoordsMain(evt);
+  ghostCue.x = Math.min(PLAY_RIGHT - cue.r, Math.max(PLAY_LEFT + cue.r, p.x));
+  ghostCue.y = Math.min(PLAY_BOTTOM - cue.r, Math.max(PLAY_TOP + cue.r, p.y));
+  ghostCue.valid = isValidCuePlacement(ghostCue.x, ghostCue.y);
+  if (!ghostCue.valid) return;
   cue.x = ghostCue.x;
   cue.y = ghostCue.y;
   cue.potted = false;
