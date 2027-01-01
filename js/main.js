@@ -1,4 +1,5 @@
 import { drawTable, PLAY_LEFT, PLAY_RIGHT, PLAY_TOP, PLAY_BOTTOM } from "./table.js";
+import { drawTableEffects, flarePocket, initEffectsToggle, startSoulPool } from "./visuals.js";
 import { createRack } from "./rack.js";
 import { stepPhysics, isSettled } from "./physics.js";
 import { createInput, drawAim, MAX_SHOT_SPEED } from "./input.js";
@@ -23,11 +24,6 @@ const waitingSkullsEl = document.getElementById("waitingSkulls");
 const titleScreenEl = document.getElementById("titleScreen");
 const titleDemonImg = document.getElementById("titleDemonImg");
 
-let titleMouthOpen = false;
-const titleMouthTimer = setInterval(() => {
-  titleMouthOpen = !titleMouthOpen;
-  titleDemonImg.src = titleMouthOpen ? "assets/face-title-open.png" : "assets/face-title-closed.png";
-}, 550);
 const modeSelectEl = document.getElementById("modeSelect");
 const mpLobbyEl = document.getElementById("mpLobby");
 const mpWaitingEl = document.getElementById("mpWaiting");
@@ -97,8 +93,7 @@ let lastShotWasMine = true; // who most recently potted/missed — decides victo
 function setFace(state, holdMs) {
   faceState = state;
   faceLockUntil = holdMs ? performance.now() + holdMs : 0;
-  const src = `assets/face-${state}.png`;
-  if (statusFaceImgEl.getAttribute("src") !== src) statusFaceImgEl.src = src;
+  if (statusFaceEl.dataset.state !== state) statusFaceEl.dataset.state = state;
 }
 
 function updateFaceColor() {
@@ -259,11 +254,13 @@ function rebuildTrayFromState() {
 
 function onPot(ball) {
   if (ball.isCue) {
+    flarePocket(ball.x, ball.y);
     awaitingRespawn = true;
     scratchedThisShot = true;
     return;
   }
   playPot();
+  flarePocket(ball.x, ball.y);
   pottedThisShot.push(ball);
   const chip = document.createElement("div");
   chip.className = "potted-ball";
@@ -764,6 +761,7 @@ function loop(now) {
   checkGameCompletion();
 
   drawTable(ctx);
+  drawTableEffects(ctx, now);
   for (const b of balls) b.draw(ctx);
   drawAim(ctx, cue, input, mp ? PLAYER_COLORS[mp.playerId] : "#caa06a", balls);
   drawGhostCue(ctx);
@@ -971,7 +969,6 @@ function startMultiplayerGame() {
 }
 
 document.getElementById("btnTitleContinue").addEventListener("click", () => {
-  clearInterval(titleMouthTimer);
   titleScreenEl.classList.add("hidden");
   screen("modeSelect");
   startMusic();
@@ -993,7 +990,6 @@ async function tryRejoinSeat() {
     mp = { code: joined.code, playerId: joined.playerId, currentTurn: "p1", myScore: 0, rackOrderShared: joined.rackOrder, opponentGone: false, myName: joined.name, opponentName: null, players: { [joined.playerId]: { name: joined.name } }, lastScores: null, groups: {}, resync: true };
     rememberSeat();
     titleScreenEl.classList.add("hidden");
-    clearInterval(titleMouthTimer);
     if (joined.status === "waiting") {
       roomCodeBigEl.textContent = joined.code;
       screen("mpWaiting");
@@ -1015,3 +1011,7 @@ tryRejoinSeat();
 document.getElementById("btnOnlineEndClose").addEventListener("click", () => {
   document.getElementById("onlineEndOverlay").classList.add("hidden");
 });
+
+initEffectsToggle(document.getElementById("btnEffectsToggle"));
+const soulCanvas = document.getElementById("soulPool");
+if (soulCanvas) startSoulPool(soulCanvas);
