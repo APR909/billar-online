@@ -1,5 +1,5 @@
 import { drawTable, PLAY_LEFT, PLAY_RIGHT, PLAY_TOP, PLAY_BOTTOM } from "./table.js";
-import { drawTableEffects, flarePocket } from "./visuals.js";
+import { drawTableEffects, flarePocket, initEffectsToggle, startSoulPool } from "./visuals.js";
 import { createRack } from "./rack.js";
 import { stepPhysics, isSettled } from "./physics.js";
 import { createInput, drawAim, MAX_SHOT_SPEED } from "./input.js";
@@ -1012,3 +1012,6 @@ document.getElementById("btnOnlineEndClose").addEventListener("click", () => {
   document.getElementById("onlineEndOverlay").classList.add("hidden");
 });
 
+initEffectsToggle(document.getElementById("btnEffectsToggle"));
+const soulCanvas = document.getElementById("soulPool");
+if (soulCanvas) startSoulPool(soulCanvas);
