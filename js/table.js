@@ -131,10 +131,31 @@ export function getTableBase() {
   return tableBase;
 }
 
+let tableForeground = null;
+
+// The rails and pockets are transparent here; a separate decorative canvas
+// behind the game canvas animates them without redrawing the balls.
 export function drawTable(ctx) {
   if (!tableBase) tableBase = buildTableBase();
+  if (!tableForeground) {
+    tableForeground = document.createElement("canvas");
+    tableForeground.width = CANVAS_W;
+    tableForeground.height = CANVAS_H;
+    const c = tableForeground.getContext("2d");
+    c.drawImage(tableBase, 0, 0);
+    c.clearRect(0, 0, CANVAS_W, RAIL);
+    c.clearRect(0, CANVAS_H - RAIL, CANVAS_W, RAIL);
+    c.clearRect(0, RAIL, RAIL, CANVAS_H - RAIL * 2);
+    c.clearRect(CANVAS_W - RAIL, RAIL, RAIL, CANVAS_H - RAIL * 2);
+    c.globalCompositeOperation = "destination-out";
+    for (const p of POCKETS) {
+      c.beginPath();
+      c.arc(p.x, p.y, p.r * 1.7 + 4, 0, Math.PI * 2);
+      c.fill();
+    }
+  }
   ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
-  ctx.drawImage(tableBase, 0, 0);
+  ctx.drawImage(tableForeground, 0, 0);
 }
 
 function paintTableBase(ctx) {

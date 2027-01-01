@@ -140,6 +140,44 @@ export function drawTableEffects(ctx, now) {
   for (let i = flares.length - 1; i >= 0; i--) if (now - flares[i].t > 800) flares.splice(i, 1);
 }
 
+export function startTableEffects(table, isActive) {
+  const layer = document.createElement("canvas");
+  layer.id = "tableEffects";
+  layer.width = CANVAS_W;
+  layer.height = CANVAS_H;
+  layer.setAttribute("aria-hidden", "true");
+  table.before(layer);
+  const c = layer.getContext("2d");
+  let timer = null;
+
+  function paint(now = performance.now()) {
+    const base = getTableBase();
+    c.clearRect(0, 0, CANVAS_W, CANVAS_H);
+    c.drawImage(base, 0, 0);
+    drawTableEffects(c, now);
+  }
+
+  function tick() {
+    timer = null;
+    if (document.hidden || !isActive()) return;
+    paint();
+    if (effectsEnabled()) timer = setTimeout(tick, 1000 / 30);
+  }
+
+  function restart() {
+    clearTimeout(timer);
+    timer = null;
+    tick();
+  }
+
+  document.addEventListener("visibilitychange", restart);
+  const changes = new MutationObserver(restart);
+  for (const node of [document.body, document.documentElement]) {
+    changes.observe(node, { attributes: true, attributeFilter: ["class"] });
+  }
+  return restart;
+}
+
 export function startSoulPool(canvas) {
   const ctx = canvas.getContext("2d");
   let w = 0, h = 0;
@@ -198,7 +236,8 @@ export function startSoulPool(canvas) {
   }
 
   function frame(now) {
-    if (document.hidden || !effectsEnabled() || document.body.classList.contains("playing")) {
+    if (document.hidden) return;
+    if (!effectsEnabled()) {
       if (canvas.dataset.cleared !== "1") {
         ctx.clearRect(0, 0, w, h);
         canvas.dataset.cleared = "1";

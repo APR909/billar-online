@@ -90,7 +90,14 @@ body {
 .table-outer {
   min-width: 0;
 }
-#table { width: 100%; }
+#table { position: relative; width: 100%; }
+#tableEffects {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
 .instructions {
   font-size: 0.9rem;
   text-align: center;
@@ -680,4 +687,3 @@ body > main {
 .effects-off .doom-skull { animation: none !important; background-position-x: 0%; }
 .effects-reduced .doom-skull { animation-duration: 0.9s; }
 .status-face.player-p2 .doom-skull { filter: hue-rotate(150deg) saturate(1.15); }
-.status-face[data-state="idle"] .doom-skull { animation: none; }
