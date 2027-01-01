@@ -24,11 +24,6 @@ const waitingSkullsEl = document.getElementById("waitingSkulls");
 const titleScreenEl = document.getElementById("titleScreen");
 const titleDemonImg = document.getElementById("titleDemonImg");
 
-let titleMouthOpen = false;
-const titleMouthTimer = setInterval(() => {
-  titleMouthOpen = !titleMouthOpen;
-  titleDemonImg.src = titleMouthOpen ? "assets/face-title-open.png" : "assets/face-title-closed.png";
-}, 550);
 const modeSelectEl = document.getElementById("modeSelect");
 const mpLobbyEl = document.getElementById("mpLobby");
 const mpWaitingEl = document.getElementById("mpWaiting");
@@ -98,8 +93,7 @@ let lastShotWasMine = true; // who most recently potted/missed — decides victo
 function setFace(state, holdMs) {
   faceState = state;
   faceLockUntil = holdMs ? performance.now() + holdMs : 0;
-  const src = `assets/face-${state}.png`;
-  if (statusFaceImgEl.getAttribute("src") !== src) statusFaceImgEl.src = src;
+  if (statusFaceEl.dataset.state !== state) statusFaceEl.dataset.state = state;
 }
 
 function updateFaceColor() {
@@ -975,7 +969,6 @@ function startMultiplayerGame() {
 }
 
 document.getElementById("btnTitleContinue").addEventListener("click", () => {
-  clearInterval(titleMouthTimer);
   titleScreenEl.classList.add("hidden");
   screen("modeSelect");
   startMusic();
@@ -997,7 +990,6 @@ async function tryRejoinSeat() {
     mp = { code: joined.code, playerId: joined.playerId, currentTurn: "p1", myScore: 0, rackOrderShared: joined.rackOrder, opponentGone: false, myName: joined.name, opponentName: null, players: { [joined.playerId]: { name: joined.name } }, lastScores: null, groups: {}, resync: true };
     rememberSeat();
     titleScreenEl.classList.add("hidden");
-    clearInterval(titleMouthTimer);
     if (joined.status === "waiting") {
       roomCodeBigEl.textContent = joined.code;
       screen("mpWaiting");
@@ -1019,3 +1011,4 @@ tryRejoinSeat();
 document.getElementById("btnOnlineEndClose").addEventListener("click", () => {
   document.getElementById("onlineEndOverlay").classList.add("hidden");
 });
+
