@@ -734,3 +734,51 @@ body > main {
   .topbar-right { gap: 8px; }
   .build-tag { display: none; }
 }
+
+/* ---------- doom skull ---------- */
+.doom-skull {
+  width: 100%;
+  height: 100%;
+  background-image: url("assets/doom-skull.png");
+  background-repeat: no-repeat;
+  background-size: 300% 600%;
+  background-position: 0% 0%;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  animation: doomFlame 0.42s steps(3) infinite;
+}
+.status-face .doom-skull { width: 86%; height: 86%; margin: auto; }
+.status-face { display: flex; align-items: center; justify-content: center; }
+.title-skull .doom-skull { width: 180px; height: 202px; margin: 0 auto; filter: drop-shadow(0 0 16px rgba(255, 70, 16, 0.45)); }
+.mode-skull { width: 92px; height: 104px; }
+.mode-skull .doom-skull { width: 100%; height: 100%; }
+
+.status-face[data-state="idle"] .doom-skull,
+.title-skull .doom-skull,
+.mode-skull .doom-skull { background-position-y: 0%; }
+.status-face[data-state="aiming"] .doom-skull { background-position-y: 20%; animation-duration: 0.7s; }
+.status-face[data-state="happy"] .doom-skull { background-position-y: 40%; animation: doomFlame 0.28s steps(3) infinite, doomPot 0.55s ease; }
+.status-face[data-state="hurt"] .doom-skull { background-position-y: 60%; animation: doomFlame 0.22s steps(3) infinite, doomFoul 0.48s steps(2, end); }
+.status-face[data-state="victory"] .doom-skull { background-position-y: 80%; animation-duration: 0.24s; filter: brightness(1.15); }
+.status-face[data-state="defeat"] .doom-skull { background-position-y: 100%; animation: none; filter: brightness(0.85); }
+
+@keyframes doomFlame {
+  from { background-position-x: 0%; }
+  to { background-position-x: 150%; }
+}
+@keyframes doomPot {
+  0% { transform: scale(1); filter: brightness(1); }
+  35% { transform: scale(1.16); filter: brightness(1.55); }
+  100% { transform: scale(1); filter: brightness(1); }
+}
+@keyframes doomFoul {
+  0%, 100% { transform: translate(0, 0); }
+  20% { transform: translate(-5px, 2px); }
+  40% { transform: translate(5px, -2px); }
+  60% { transform: translate(-4px, 1px); }
+  80% { transform: translate(3px, 0); }
+}
+
+.effects-off .doom-skull { animation: none !important; background-position-x: 0%; }
+.effects-reduced .doom-skull { animation-duration: 0.9s; }
+.status-face.player-p2 .doom-skull { filter: hue-rotate(150deg) saturate(1.15); }

@@ -44,31 +44,7 @@
 <div id="titleScreen" class="overlay">
   <div class="overlay-card title-card">
     <div class="demon-logo-wrap demon-logo-title-wrap title-skull">
-      <svg class="skull-art" viewBox="0 0 80 96" aria-hidden="true">
-        <defs>
-          </defs>
-        <g class="skull-horns" fill="#1a0b08" stroke="#ff6a2a" stroke-width="1.2">
-          <path d="M22 28 C10 22 6 8 14 2 C16 14 24 18 30 24 Z"/>
-          <path d="M58 28 C70 22 74 8 66 2 C64 14 56 18 50 24 Z"/>
-        </g>
-        <path class="skull-bone" fill="#d7b48a" stroke="#2a100c" stroke-width="1.4" d="M18 34 C18 18 30 12 40 12 C50 12 62 18 62 34 C62 44 58 50 54 54 L56 66 L50 70 L48 78 L40 84 L32 78 L30 70 L24 66 L26 54 C22 50 18 44 18 34 Z"/>
-        <path class="skull-brow" fill="#3a160f" d="M22 32 L36 38 L40 34 L44 38 L58 32 L56 40 L44 42 L40 39 L36 42 L24 40 Z"/>
-        <g class="skull-eyes">
-          <path class="eye eye-l" fill="#ff5a1e" d="M25 40 L36 42 L35 48 L26 47 Z"/>
-          <path class="eye eye-r" fill="#ff5a1e" d="M55 40 L44 42 L45 48 L54 47 Z"/>
-        </g>
-        <path class="skull-nose" fill="#2a0c0a" d="M40 50 L36 58 L40 60 L44 58 Z"/>
-        <g class="skull-teeth" fill="#efe2cc" stroke="#3a160f" stroke-width="0.6">
-          <path d="M30 66 L34 66 L33.5 74 L30.5 74 Z"/>
-          <path d="M35 66 L39 66 L38.6 76 L35.4 76 Z"/>
-          <path d="M41 66 L45 66 L44.6 76 L41.4 76 Z"/>
-          <path d="M46 66 L50 66 L49.5 74 L46.5 74 Z"/>
-        </g>
-        <path class="skull-crack" d="M46 18 L43 28 L47 32" fill="none" stroke="#5a2418" stroke-width="1.1"/>
-        <g class="skull-flame" fill="#ff6a22" opacity="0">
-          <path d="M34 12 C32 4 38 2 40 0 C41 5 46 6 44 12 C42 9 38 10 34 12 Z"/>
-        </g>
-      </svg>
+      <div class="doom-skull" aria-hidden="true"></div>
     </div>
     <h1 class="title-huge">INFERNAL 8 BALL</h1>
     <p class="eyebrow mono title-sub">// prototipo · físicas locales</p>
@@ -79,31 +55,7 @@
 <!-- MODE SELECT -->
 <div id="modeSelect" class="overlay hidden">
   <div class="overlay-card">
-    <div class="mode-skull"><svg class="skull-art" viewBox="0 0 80 96" aria-hidden="true">
-  <defs>
-    </defs>
-  <g class="skull-horns" fill="#1a0b08" stroke="#ff6a2a" stroke-width="1.2">
-    <path d="M22 28 C10 22 6 8 14 2 C16 14 24 18 30 24 Z"/>
-    <path d="M58 28 C70 22 74 8 66 2 C64 14 56 18 50 24 Z"/>
-  </g>
-  <path class="skull-bone" fill="#d7b48a" stroke="#2a100c" stroke-width="1.4" d="M18 34 C18 18 30 12 40 12 C50 12 62 18 62 34 C62 44 58 50 54 54 L56 66 L50 70 L48 78 L40 84 L32 78 L30 70 L24 66 L26 54 C22 50 18 44 18 34 Z"/>
-  <path class="skull-brow" fill="#3a160f" d="M22 32 L36 38 L40 34 L44 38 L58 32 L56 40 L44 42 L40 39 L36 42 L24 40 Z"/>
-  <g class="skull-eyes">
-    <path class="eye eye-l" fill="#ff5a1e" d="M25 40 L36 42 L35 48 L26 47 Z"/>
-    <path class="eye eye-r" fill="#ff5a1e" d="M55 40 L44 42 L45 48 L54 47 Z"/>
-  </g>
-  <path class="skull-nose" fill="#2a0c0a" d="M40 50 L36 58 L40 60 L44 58 Z"/>
-  <g class="skull-teeth" fill="#efe2cc" stroke="#3a160f" stroke-width="0.6">
-    <path d="M30 66 L34 66 L33.5 74 L30.5 74 Z"/>
-    <path d="M35 66 L39 66 L38.6 76 L35.4 76 Z"/>
-    <path d="M41 66 L45 66 L44.6 76 L41.4 76 Z"/>
-    <path d="M46 66 L50 66 L49.5 74 L46.5 74 Z"/>
-  </g>
-  <path class="skull-crack" d="M46 18 L43 28 L47 32" fill="none" stroke="#5a2418" stroke-width="1.1"/>
-  <g class="skull-flame" fill="#ff6a22" opacity="0">
-    <path d="M34 12 C32 4 38 2 40 0 C41 5 46 6 44 12 C42 9 38 10 34 12 Z"/>
-  </g>
-</svg></div>
+    <div class="mode-skull"><div class="doom-skull" aria-hidden="true"></div></div>
     <p class="eyebrow mono">// elige modo</p>
     <h1>¿Cómo juegas?</h1>
     <div class="overlay-actions">
@@ -162,31 +114,7 @@
 <main class="stage hidden" id="gameStage">
   <div class="status-face-panel">
     <div id="statusFace" class="status-face" data-state="idle">
-      <svg class="skull-art" viewBox="0 0 80 96" aria-hidden="true">
-        <defs>
-          </defs>
-        <g class="skull-horns" fill="#1a0b08" stroke="#ff6a2a" stroke-width="1.2">
-          <path d="M22 28 C10 22 6 8 14 2 C16 14 24 18 30 24 Z"/>
-          <path d="M58 28 C70 22 74 8 66 2 C64 14 56 18 50 24 Z"/>
-        </g>
-        <path class="skull-bone" fill="#d7b48a" stroke="#2a100c" stroke-width="1.4" d="M18 34 C18 18 30 12 40 12 C50 12 62 18 62 34 C62 44 58 50 54 54 L56 66 L50 70 L48 78 L40 84 L32 78 L30 70 L24 66 L26 54 C22 50 18 44 18 34 Z"/>
-        <path class="skull-brow" fill="#3a160f" d="M22 32 L36 38 L40 34 L44 38 L58 32 L56 40 L44 42 L40 39 L36 42 L24 40 Z"/>
-        <g class="skull-eyes">
-          <path class="eye eye-l" fill="#ff5a1e" d="M25 40 L36 42 L35 48 L26 47 Z"/>
-          <path class="eye eye-r" fill="#ff5a1e" d="M55 40 L44 42 L45 48 L54 47 Z"/>
-        </g>
-        <path class="skull-nose" fill="#2a0c0a" d="M40 50 L36 58 L40 60 L44 58 Z"/>
-        <g class="skull-teeth" fill="#efe2cc" stroke="#3a160f" stroke-width="0.6">
-          <path d="M30 66 L34 66 L33.5 74 L30.5 74 Z"/>
-          <path d="M35 66 L39 66 L38.6 76 L35.4 76 Z"/>
-          <path d="M41 66 L45 66 L44.6 76 L41.4 76 Z"/>
-          <path d="M46 66 L50 66 L49.5 74 L46.5 74 Z"/>
-        </g>
-        <path class="skull-crack" d="M46 18 L43 28 L47 32" fill="none" stroke="#5a2418" stroke-width="1.1"/>
-        <g class="skull-flame" fill="#ff6a22" opacity="0">
-          <path d="M34 12 C32 4 38 2 40 0 C41 5 46 6 44 12 C42 9 38 10 34 12 Z"/>
-        </g>
-      </svg>
+      <div class="doom-skull" aria-hidden="true"></div>
     </div>
     <p class="status-face-label mono">visor</p>
   </div>
