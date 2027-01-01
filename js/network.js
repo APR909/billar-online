@@ -191,6 +191,7 @@ export function sendCorrection(code, playerId, balls, nextTurn, extra = {}) {
   if (extra.groups !== undefined) updates.groups = extra.groups;
   if (extra.gameOver !== undefined) updates.gameOver = extra.gameOver;
   if (extra.foul !== undefined) updates.foul = extra.foul;
+  if (extra.scoreSlot !== undefined) updates["scores/" + extra.scoreSlot] = extra.scoreValue;
   if (extra.ballInHand !== undefined) updates.correction.ballInHand = extra.ballInHand;
   return update(roomRef(code), updates);
 }

@@ -295,8 +295,16 @@ function applyGameOver(gameOver) {
   setFace(faceFinal);
   turnIndicatorEl.textContent = iWon ? "¡has ganado!" : "has perdido";
   turnIndicatorEl.className = "turn-indicator " + (iWon ? "my-turn" : "their-turn");
+  const winnerName = iWon ? "tú" : (mp.players?.[gameOver.winner]?.name || "tu rival");
+  const reason = gameOver.reason || "bola 8";
   foulLineEl.classList.remove("hidden");
-  foulLineEl.textContent = gameOver.reason || "";
+  foulLineEl.textContent = iWon ? ("ganaste — " + reason) : (winnerName + " gana — " + reason);
+  const overlay = document.getElementById("onlineEndOverlay");
+  document.getElementById("onlineEndTitle").textContent = iWon ? "¡Has ganado!" : "Has perdido";
+  document.getElementById("onlineEndReason").textContent = iWon
+    ? (gameOver.reason ? ("Tu rival perdió: " + gameOver.reason) : "Metiste la bola 8.")
+    : (gameOver.reason || "Tu rival metió la bola 8.");
+  overlay.classList.remove("hidden");
 }
 
 const input = createInput(
@@ -417,10 +425,13 @@ const settleWatcher = (() => {
           const winner = legalWin ? mp.playerId : otherSlot;
           const reason = legalWin ? null : foul ? foulReason : "metiste la bola 8 antes de tiempo";
           const gameOver = { winner, reason, ts: Date.now() };
+          const winnerScore = ((mp.lastScores && mp.lastScores[winner]) || 0) + 1;
 
           net.sendCorrection(mp.code, mp.playerId, snapshot(), mp.currentTurn, {
             groups: groupsChanged ? mp.groups : undefined,
             gameOver,
+            scoreSlot: winner,
+            scoreValue: winnerScore,
           });
           applyGameOver(gameOver);
           return;
@@ -623,6 +634,7 @@ btnSubmitScore.addEventListener("click", async () => {
 
 btnSkipScore.addEventListener("click", () => {
   completionOverlayEl.classList.add("hidden");
+  document.getElementById("onlineEndOverlay").classList.add("hidden");
 });
 
 function renderLeaderboard(rows) {
@@ -941,7 +953,7 @@ function startMultiplayerGame() {
       updateTurnUI();
     },
     onFoul: (foul) => {
-      if (!foul || foul.by === mp.playerId) return;
+      if (!foul || foul.by === mp.playerId || gameCompleted) return;
       foulLineEl.classList.remove("hidden");
       foulLineEl.textContent = `${mp.players?.[foul.by]?.name || "tu rival"} — falta: ${foul.reason}`;
     },
@@ -990,3 +1002,7 @@ async function tryRejoinSeat() {
   }
 }
 tryRejoinSeat();
+
+document.getElementById("btnOnlineEndClose").addEventListener("click", () => {
+  document.getElementById("onlineEndOverlay").classList.add("hidden");
+});
