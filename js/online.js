@@ -66,7 +66,7 @@ export function initOnline(ui) {
   }
 
   function status() {
-    if (!session) return "";
+    if (!session || session.room?.gameOver) return "";
     if (!session.connected) return "Reconectando…";
     if (session.offlineSince) return `Rival desconectado · ${remaining(session)} s para volver`;
     return "";
@@ -233,13 +233,15 @@ export function initOnline(ui) {
     if (event.key === "Enter") el("btnJoinRoom").click();
   };
 
-  async function write(action) {
+  async function write(action, allowStale = false) {
     const active = session;
     active.pending++;
     try {
       await action(active.code, active.playerId);
     } catch (error) {
-      fail(active, error);
+      // The room already advanced (for example, another tab of this seat wrote
+      // first). Keep listening; the room listener provides the committed state.
+      if (!(allowStale && error?.code === "billar/stale-move")) fail(active, error);
     } finally {
       active.pending--;
       if (session === active) ui.updateStatus();
@@ -261,8 +263,19 @@ export function initOnline(ui) {
       return session && !session.pending && !status() && !session.room.shot &&
         !session.room.gameOver && session.room.turn === session.playerId;
     },
-    shoot: (vx, vy) => write((code, id) => net.sendShot(code, id, vx, vy)),
-    place: positions => write((code, id) => net.sendCorrection(code, id, positions, id, { ballInHand: false })),
+    shoot: (vx, vy) => write((code, id) => net.sendShot(code, id, vx, vy), true),
+    place: positions => write(async (code, id) => {
+      const active = session;
+      try {
+        await net.sendCorrection(code, id, positions, id, { ballInHand: false });
+      } catch (error) {
+        // Placement is applied locally first; restore the committed table.
+        if (error?.code === "billar/stale-move" && active === session && active.room && !active.room.shot) {
+          ui.sync(active.room);
+        }
+        throw error;
+      }
+    }, true),
     settle(game) {
       const { room, playerId } = session;
       if (room.shot?.by !== playerId || room.gameOver) return;
@@ -272,7 +285,7 @@ export function initOnline(ui) {
         extra.scoreSlot = gameOver.winner;
         extra.scoreValue = (room.scores?.[gameOver.winner] || 0) + 1;
       }
-      write((code, id) => net.sendCorrection(code, id, game.positions(), turn, extra));
+      write((code, id) => net.sendCorrection(code, id, game.positions(), turn, extra), true);
     },
     rematch() {
       el("rematchBtn").disabled = true;

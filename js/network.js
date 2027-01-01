@@ -241,7 +241,11 @@ async function changeGame(code, slot, change, vote = false) {
     if (game.round !== initial.round || (!vote && game.seq !== initial.seq)) return;
     return change(game, game.seq + 1);
   }, { applyLocally: false });
-  if (!result.committed && !vote) throw new Error("La jugada ya no es válida.");
+  if (!result.committed && !vote) {
+    const error = new Error("La jugada ya no es válida.");
+    if (result.snapshot?.val()) error.code = "billar/stale-move";
+    throw error;
+  }
 }
 
 export function sendShot(code, playerId, vx, vy) {

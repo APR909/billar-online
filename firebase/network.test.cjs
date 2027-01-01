@@ -217,3 +217,171 @@ test("cleanup paginates, preserves live and recently disconnected seats", async 
     assert.ok(kept.active100 && kept.recent && !kept.offline && !kept.waiting);
   });
 });
+
+// Minimal DOM for exercising the real online controller against the emulator.
+async function onlineUI(net, seat) {
+  const elements = {};
+  const element = id => elements[id] ??= {
+    textContent: "", value: "", disabled: false, open: false,
+    classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } },
+    close() {},
+  };
+  await net.rejoinRoom(seat.code, seat.playerId);
+  const storage = new Map([["billar-seat", JSON.stringify({ code: seat.code, playerId: seat.playerId })]]);
+  const state = { screen: null, left: 0, room: null, paused: false, queued: [], warnings: [] };
+  const overrides = {};
+  const loader = {
+    ...net,
+    listenRoom(code, callbacks) {
+      state.resume = () => {
+        state.paused = false;
+        for (const room of state.queued.splice(0)) callbacks.onRoom(room);
+      };
+      return net.listenRoom(code, {
+        ...callbacks,
+        onRoom(room) {
+          if (state.paused) state.queued.push(room);
+          else callbacks.onRoom(room);
+        },
+      });
+    },
+    sendShot: (...args) => (overrides.sendShot ?? net.sendShot)(...args),
+    sendCorrection: (...args) => (overrides.sendCorrection ?? net.sendCorrection)(...args),
+  };
+  const context = vm.createContext({
+    document: { getElementById: element },
+    sessionStorage: {
+      getItem: key => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, value),
+      removeItem: key => storage.delete(key),
+    },
+    loadNetwork: () => Promise.resolve(loader),
+    setTimeout, clearTimeout,
+    console: { ...console, warn: (...args) => state.warnings.push(args), error: (...args) => state.warnings.push(args) },
+  });
+  const mod = new vm.SourceTextModule(
+    source("js/online.js").replaceAll('import("./network.js")', "loadNetwork()"),
+    { context },
+  );
+  await mod.link(async () => new vm.SyntheticModule(["opponent"], function () {
+    this.setExport("opponent", slot => slot === "p1" ? "p2" : "p1");
+  }, { context }));
+  await mod.evaluate();
+  const online = mod.namespace.initOnline({
+    screen(id) { state.screen = id; },
+    leaveGame() { state.left++; },
+    start() { state.screen = "gameStage"; },
+    sync(room) { state.room = room; },
+    strike() {},
+    updateStatus() {},
+    connectionChanged() {},
+    atTitle() { return state.screen === null; },
+  });
+  await until(() => state.screen === "gameStage");
+  return { online, state, element, overrides };
+}
+
+test("duplicate and stale writes from the same seat keep the online tab connected", async () => {
+  const a = await client("dup-a");
+  const dup = await client("dup-a");
+  const b = await client("dup-b");
+  const seat = await a.net.createRoom();
+  const { code } = seat;
+  await b.net.joinRoom(code);
+  const first = await onlineUI(a.net, seat);
+  const second = await onlineUI(dup.net, seat);
+  await until(() => first.online.canAct() && second.online.canAct());
+  const game = env.authenticatedContext("dup-a").database().ref("rooms/" + code + "/game");
+  const read = async () => (await game.once("value")).val();
+  const stale = [];
+  second.overrides.sendShot = (...args) => dup.net.sendShot(...args).catch(error => { stale.push(error.code); throw error; });
+  second.overrides.sendCorrection = (...args) => dup.net.sendCorrection(...args).catch(error => { stale.push(error.code); throw error; });
+
+  // Both tabs send a shot at the same time; only one is committed.
+  await Promise.all([first.online.shoot(1100, 0), second.online.shoot(900, 0)]);
+  await until(() => first.state.room?.shot && second.state.room?.shot);
+  assert.equal((await read()).seq, 1);
+  for (const tab of [first, second]) {
+    assert.equal(tab.state.screen, "gameStage");
+    assert.equal(tab.state.left, 0);
+  }
+
+  // The second tab reports its result after the first tab already committed it.
+  const result = extra => ({
+    turn: "p1", ballInHand: false, groups: {}, foul: null, gameOver: null,
+    positions: () => balls, ...extra,
+  });
+  stale.length = 0;
+  second.state.paused = true;
+  first.online.settle(result({ gameOver: { winner: "p1", reason: "Bola 8 legal" } }));
+  await until(() => Boolean(first.state.room?.gameOver));
+  const afterFirst = await read();
+  assert.equal(afterFirst.seq, 2);
+  second.online.settle(result({ gameOver: { winner: "p1", reason: "Bola 8 legal" } }));
+  await until(() => stale.length === 1);
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.deepEqual(await read(), afterFirst);
+  assert.equal(second.state.screen, "gameStage");
+  assert.equal(second.state.left, 0);
+  assert.deepEqual(second.state.warnings, []);
+  second.state.resume();
+  assert.equal(second.state.room.correction.ts, 2);
+
+  // Duplicate shot after the game ended is also ignored.
+  await second.online.shoot(50, 0);
+  assert.equal(second.state.screen, "gameStage");
+  assert.deepEqual(await read(), afterFirst);
+  assert.deepEqual(stale, ["billar/stale-move", "billar/stale-move"]);
+
+  // Other write errors are still fatal for that tab.
+  second.overrides.sendShot = async () => { throw new Error("PERMISSION_DENIED"); };
+  await second.online.shoot(50, 0);
+  assert.equal(second.state.screen, "mpLobby");
+  assert.equal(second.state.left, 1);
+
+  // Closing the room still sends the remaining player out of the game.
+  await b.net.leaveRoom(code, "p2");
+  await until(() => first.state.screen === "mpLobby");
+  assert.equal(first.state.left, 1);
+});
+
+test("finished games clear disconnect status and allow a rematch vote", async () => {
+  const a = await client("end-a");
+  const b = await client("end-b");
+  const seat = await a.net.createRoom();
+  const { code } = seat;
+  await b.net.joinRoom(code);
+  const ui = await onlineUI(a.net, seat);
+  await until(() => ui.online.canAct());
+
+  b.db.goOffline();
+  await until(() => ui.online.status().startsWith("Rival desconectado"));
+  assert.equal(Boolean(ui.online.canAct()), false);
+
+  await env.withSecurityRulesDisabled(ctx =>
+    ctx.database().ref("rooms/" + code + "/players/p2/presence/disconnectedAt").set(Date.now() - 61000));
+  await until(() => {
+    ui.online.checkTimeout();
+    return Boolean(ui.state.room?.gameOver);
+  });
+  assert.equal(ui.state.room.gameOver.reason, "Desconexión del rival");
+  assert.equal(ui.online.status(), "");
+  assert.equal(ui.element("rematchBtn").disabled, false);
+  assert.equal(ui.element("rematchStatus").textContent, "");
+
+  ui.online.rematch();
+  await until(() => ui.element("rematchStatus").textContent === "Esperando a tu rival…");
+  assert.equal(ui.element("rematchBtn").disabled, true);
+
+  b.db.goOnline();
+  await b.net.requestRematch(code, "p2");
+  await until(() => ui.state.room?.round === 2);
+  assert.equal(ui.online.status(), "");
+
+  // A new round still shows disconnects.
+  b.db.goOffline();
+  await until(() => ui.online.status().startsWith("Rival desconectado"));
+  b.db.goOnline();
+  await until(() => ui.online.status() === "");
+  await a.net.leaveRoom(code, "p1");
+});
