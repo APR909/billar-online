@@ -36,7 +36,6 @@
         <circle cx="18" cy="16" r="3"/>
       </svg>
     </button>
-    <span class="build-tag mono">// prototipo · físicas locales</span>
   </div>
 </header>
 
@@ -47,8 +46,8 @@
       <div class="doom-skull" aria-hidden="true"></div>
     </div>
     <h1 class="title-huge">INFERNAL 8 BALL</h1>
-    <p class="eyebrow mono title-sub">// prototipo · físicas locales</p>
-    <button id="btnTitleContinue" class="btn-wide btn-wide-primary">Continuar</button>
+    <button id="btnTitleContinue" class="btn-wide btn-wide-primary">Jugar</button>
+    <p id="rejoinStatus" class="lobby-status hidden" role="status"></p>
   </div>
 </div>
 
@@ -59,9 +58,25 @@
     <p class="eyebrow mono">// elige modo</p>
     <h1>¿Cómo juegas?</h1>
     <div class="overlay-actions">
-      <button id="btnLocal" class="btn-wide btn-wide-primary">1 jugador (local)</button>
+      <button id="btnLocal" class="btn-wide btn-wide-primary">Contrarreloj individual</button>
+      <button id="btnDuel" class="btn-wide">2 jugadores · misma mesa</button>
+      <button id="btnCPU" class="btn-wide">Contra la CPU</button>
       <button id="btnMultiplayer" class="btn-wide">Multijugador online</button>
+      <button id="btnRules" class="btn-text">Reglas y controles</button>
     </div>
+  </div>
+</div>
+
+<div id="rulesScreen" class="overlay hidden">
+  <div class="overlay-card rules">
+    <h1>Reglas y controles</h1>
+    <p><strong>Contrarreloj.</strong> Emboca las 15 bolas en cualquier orden. Solo este modo cuenta para el ranking. Si entra la blanca, vuelve a colocarla.</p>
+    <p><strong>Bola 8.</strong> La primera bola que embocas sin falta determina tu grupo: lisas (1–7) o rayadas (9–15). Si embocas una de las tuyas sin falta, sigues tirando.</p>
+    <p><strong>Faltas.</strong> Si embocas la blanca, no tocas ninguna bola o tocas primero una incorrecta, tu rival coloca la blanca en un espacio libre de la mesa.</p>
+    <p><strong>La 8.</strong> Embócala en un tiro aparte después de vaciar tu grupo. Si entra antes o con falta, pierdes.</p>
+    <p><strong>Ratón.</strong> Arrastra hacia atrás desde la blanca y suelta. <strong>Táctil.</strong> Toca el objetivo, ajusta la potencia y pulsa Tirar.</p>
+    <p>La pausa y deshacer solo están disponibles en local. En línea tienes 60 segundos para volver si pierdes la conexión.</p>
+    <button id="btnRulesBack" class="btn-wide">Volver al menú</button>
   </div>
 </div>
 
@@ -106,103 +121,101 @@
     <p class="eyebrow mono">// esperando</p>
     <h1>Comparte este código</h1>
     <p id="roomCodeBig" class="room-code-big"></p>
-    <p class="lobby-status">Esperando a que se una el otro jugador…</p>
+    <p id="waitingStatus" class="lobby-status" role="status">Esperando a que se una el otro jugador…</p>
     <button id="btnCancelWaiting" class="btn-text">← cancelar</button>
   </div>
 </div>
 
 <main class="stage hidden" id="gameStage">
-  <div class="status-face-panel">
-    <div id="statusFace" class="status-face" data-state="idle">
-      <div class="doom-skull" aria-hidden="true"></div>
-    </div>
-    <p class="status-face-label mono">visor</p>
-  </div>
-
   <div class="table-outer">
     <div class="table-wrap">
       <canvas id="table" width="1392" height="696" aria-label="Mesa de billar"></canvas>
-      <div id="scratchFlash" class="scratch-flash">falta — bola blanca en mano</div>
     </div>
 
-    <div id="waitingSkulls" class="waiting-skulls hidden">
-      <div id="waitP1" class="waiting-skull corner-tl hidden">
-        <img src="assets/face-idle.png" alt="" class="waiting-skull-img">
-        <span class="waiting-skull-name"></span>
-      </div>
-      <div id="waitP2" class="waiting-skull corner-tr hidden">
-        <img src="assets/face-idle.png" alt="" class="waiting-skull-img">
-        <span class="waiting-skull-name"></span>
-      </div>
-      <div id="waitP3" class="waiting-skull corner-bl hidden">
-        <img src="assets/face-idle.png" alt="" class="waiting-skull-img">
-        <span class="waiting-skull-name"></span>
-      </div>
-      <div id="waitP4" class="waiting-skull corner-br hidden">
-        <img src="assets/face-idle.png" alt="" class="waiting-skull-img">
-        <span class="waiting-skull-name"></span>
-      </div>
-    </div>
+    <p id="gameHint" class="instructions" role="status"></p>
   </div>
 
   <aside class="hud">
-    <div id="mpStatusBlock" class="hud-block mp-status hidden">
-      <p class="hud-label mono">sala <span id="roomCodeSmall"></span></p>
-      <p id="turnIndicator" class="turn-indicator">—</p>
-      <p id="scoreLine" class="score-line"></p>
-      <p id="groupLine" class="group-line hidden"></p>
-      <p id="foulLine" class="foul-line hidden"></p>
+    <div class="match-header">
+      <div id="statusFace" class="status-face" data-state="idle">
+        <div class="doom-skull" aria-hidden="true"></div>
+      </div>
+      <div aria-live="polite">
+        <p id="modeLabel" class="hud-label mono"></p>
+        <p id="turnIndicator" class="turn-indicator"></p>
+        <p id="groupLine" class="group-line"></p>
+        <p id="scoreLine" class="score-line"></p>
+      </div>
     </div>
 
-    <div class="hud-block">
-      <p class="hud-label mono">tiempo de partida</p>
-      <p id="matchTimer" class="hud-value mono">00:00</p>
-    </div>
-
-    <div class="hud-block">
-      <p class="hud-label mono">potencia</p>
+    <div class="power-block">
+      <label class="hud-label mono" for="powerSlider">Potencia <output id="powerPercent" for="powerSlider"></output></label>
+      <div id="touchControls" class="hidden">
+        <input id="powerSlider" type="range" min="5" max="100" value="75">
+        <button id="shootBtn" class="btn-reset" disabled>Tirar</button>
+      </div>
       <div class="power-meter"><div id="powerFill" class="power-fill"></div></div>
     </div>
 
-    <div class="hud-block">
-      <p class="hud-label mono">bolas restantes</p>
-      <p id="ballsLeft" class="hud-value">15</p>
+    <div class="match-stats">
+      <div>
+        <p class="hud-label mono">Tiempo</p>
+        <p id="matchTimer" class="hud-value mono">00:00</p>
+      </div>
+      <div>
+        <p class="hud-label mono">Restantes</p>
+        <p id="ballsLeft" class="hud-value">15</p>
+      </div>
     </div>
-
-    <div class="hud-block potted-block">
-      <p class="hud-label mono">troneadas</p>
-      <div id="pottedTray" class="potted-tray"></div>
+    <div id="pottedTray" class="potted-tray"></div>
+    <div id="localActions" class="game-actions">
+      <button id="pauseBtn" class="btn-wide">Pausa</button>
+      <button id="undoBtn" class="btn-wide" disabled>Deshacer</button>
+      <button id="resetBtn" class="btn-wide">Reiniciar mesa</button>
+      <button id="menuBtn" class="btn-wide">Menú</button>
     </div>
-
-    <button id="resetBtn" class="btn-reset">Reiniciar mesa</button>
-    <button id="leaveRoomBtn" class="btn-text hidden">← salir de la sala</button>
-
-    <div class="hud-block instructions">
-      <p class="hud-label mono">controles</p>
-      <ul>
-        <li>Clic y arrastra desde la bola blanca para apuntar</li>
-        <li>Cuanto más tires hacia atrás, más fuerte el golpe</li>
-        <li>Suelta para tirar</li>
-      </ul>
-    </div>
+    <button id="leaveRoomBtn" class="btn-wide hidden">Salir de la sala</button>
   </aside>
 
   <aside class="leaderboard">
-    <p class="hud-label mono">ranking · mejor tiempo</p>
+    <div class="ranking-title">
+      <p class="hud-label mono">Ranking · contrarreloj</p>
+      <span class="personal-best">Mi récord <strong id="personalBest" class="mono">—</strong></span>
+    </div>
     <ol id="leaderboardList" class="leaderboard-list">
       <li class="leaderboard-empty">Cargando…</li>
     </ol>
+    <button id="btnLeaderboardRetry" class="btn-text hidden">Reintentar</button>
   </aside>
 </main>
+
+<dialog id="pauseDialog" class="overlay-card">
+  <h1>En pausa</h1>
+  <div class="overlay-actions">
+    <button id="resumeBtn" class="btn-wide btn-wide-primary">Reanudar</button>
+    <button id="pauseMenuBtn" class="btn-wide">Volver al menú</button>
+  </div>
+</dialog>
+
+<dialog id="confirmDialog" class="overlay-card">
+  <h1 id="confirmTitle"></h1>
+  <p id="confirmMessage"></p>
+  <form method="dialog" class="overlay-actions">
+    <button value="cancel" class="btn-wide" autofocus>Cancelar</button>
+    <button id="confirmBtn" value="yes" class="btn-wide btn-wide-primary"></button>
+  </form>
+</dialog>
 
 <!-- GAME COMPLETE -->
 <div id="onlineEndOverlay" class="completion-overlay hidden">
   <div class="overlay-card">
     <p class="eyebrow mono">// fin de la partida</p>
     <h1 id="onlineEndTitle"></h1>
-    <p id="onlineEndReason" class="completion-time"></p>
+    <p id="onlineEndReason"></p>
+    <p id="rematchStatus" role="status"></p>
     <div class="overlay-actions">
-      <button id="btnOnlineEndClose" class="btn-text">Cerrar</button>
+      <button id="rematchBtn" class="btn-wide btn-wide-primary">Revancha</button>
+      <button id="btnOnlineEndClose" class="btn-wide">Volver al menú</button>
     </div>
   </div>
 </div>

@@ -1,0 +1,17 @@
+{
+  "name": "billar-firebase",
+  "private": true,
+  "engines": { "node": "22" },
+  "scripts": {
+    "rules": "node build-rules.cjs",
+    "test": "node --experimental-vm-modules --test network.test.cjs"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.10.0",
+    "firebase-functions": "^6.6.0"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^5.0.2",
+    "firebase": "12.17.1"
+  }
+}

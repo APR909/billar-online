@@ -1,0 +1,12 @@
+{
+  "database": { "rules": "database.rules.json" },
+  "functions": {
+    "source": "firebase",
+    "codebase": "billar",
+    "ignore": ["node_modules", ".git", "*.log", "*.test.cjs", "build-rules.cjs"]
+  },
+  "emulators": {
+    "database": { "host": "127.0.0.1", "port": 19007 },
+    "ui": { "enabled": false }
+  }
+}

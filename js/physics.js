@@ -1,18 +1,19 @@
 import { PLAY_LEFT, PLAY_RIGHT, PLAY_TOP, PLAY_BOTTOM, POCKETS, BALL_RADIUS } from "./table.js";
 
-const FRICTION_DECEL = 95;      // px/s^2 rolling deceleration — lighter balls, roll further per shot
-const MIN_SPEED = 6;            // snap to rest below this (px/s)
+export const STEP_SECONDS = 1 / 120;
+const FRICTION_DECEL = 188;     // px/s²
+const MIN_SPEED = 10;
 const WALL_RESTITUTION = 0.90;
 const BALL_RESTITUTION = 0.98;
-const SUBSTEPS = 8;
+const SUBSTEPS = 2; // less than 5px of travel per substep at full power
 const COLLISION_ITERATIONS = 3; // extra passes per substep so impulses propagate through packed clusters (e.g. the break)
 
 export function isSettled(balls) {
   return balls.every((b) => b.potted || b.speed < MIN_SPEED);
 }
 
-export function stepPhysics(balls, dt, onPot, onCollision) {
-  const sub = dt / SUBSTEPS;
+export function stepPhysics(balls, onPot, onCollision) {
+  const sub = STEP_SECONDS / SUBSTEPS;
   for (let s = 0; s < SUBSTEPS; s++) {
     for (const b of balls) {
       if (b.potted) continue;
@@ -58,8 +59,7 @@ function checkPocket(b, onPot) {
   for (const p of POCKETS) {
     const dx = b.x - p.x;
     const dy = b.y - p.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist < p.r - b.r * 0.35) {
+    if (dx * dx + dy * dy < (p.r - b.r * 0.35) ** 2) {
       b.potted = true;
       b.vx = 0;
       b.vy = 0;
@@ -113,9 +113,10 @@ function resolveBallCollisions(balls, onCollision) {
 
       const dx = b.x - a.x;
       const dy = b.y - a.y;
-      const dist = Math.hypot(dx, dy);
       const minDist = a.r + b.r;
-      if (dist === 0 || dist >= minDist) continue;
+      const distSq = dx * dx + dy * dy;
+      if (distSq === 0 || distSq >= minDist * minDist) continue;
+      const dist = Math.sqrt(distSq);
 
       const nx = dx / dist;
       const ny = dy / dist;
@@ -131,7 +132,7 @@ function resolveBallCollisions(balls, onCollision) {
       const rvx = b.vx - a.vx;
       const rvy = b.vy - a.vy;
       const relVelAlongNormal = rvx * nx + rvy * ny;
-      if (relVelAlongNormal > 0) continue; // already separating
+      if (relVelAlongNormal >= 0) continue;
 
       const impactSpeed = Math.abs(relVelAlongNormal);
       if (onCollision) onCollision("ball", impactSpeed, a, b);

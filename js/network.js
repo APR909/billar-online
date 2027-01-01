@@ -1,244 +1,317 @@
-// ============================================================
-// REAL MULTIPLAYER NETWORK LAYER — Firebase Realtime Database
-//
-// Same API surface as network.mock.js (already tested against
-// main.js), so main.js needs zero changes to the core game flow.
-// Added on top: optional Google sign-in so a player's real name
-// shows up instead of "Jugador 1" / "Jugador 2". Anonymous auth
-// is still the fallback — signing in with Google is never required.
-//
-//   createRoom() -> { code, playerId, rackOrder, name }
-//   joinRoom(code) -> { code, playerId, rackOrder, name }
-//   listenRoom(code, callbacks) -> unsubscribe()
-//   sendShot(code, playerId, vx, vy)
-//   sendCorrection(code, playerId, balls, nextTurn, extra)
-//   leaveRoom(code, playerId)
-//   signInWithGoogle() -> { name, photo }
-//   getProfile() -> { name, photo } | null   (null = playing as guest)
-//
-// Sync model: turn-based, so we never stream continuous ball
-// positions. The shooter simulates locally and writes {vx, vy}
-// once; the other client replays that exact shot with the same
-// physics code. Once the shooter's simulation settles, it writes
-// the authoritative resting positions, and the other client snaps
-// to them (silently correcting any tiny floating-point drift).
-// ============================================================
-
 import { firebaseConfig } from "./firebase-config.js";
 import { generateRackOrder } from "./rack.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-app.js";
 import {
-  getAuth,
-  signInAnonymously,
-  onAuthStateChanged,
-  GoogleAuthProvider,
-  signInWithPopup,
+  getAuth, signInAnonymously, GoogleAuthProvider, signInWithPopup,
 } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-auth.js";
 import {
-  getDatabase,
-  ref,
-  set,
-  update,
-  get,
-  push,
-  query,
-  orderByChild,
-  limitToFirst,
-  onValue,
-  remove,
-  onDisconnect,
+  getDatabase, ref, child, set, get, push, query, orderByChild, limitToFirst,
+  onValue, remove, onDisconnect, serverTimestamp, runTransaction,
 } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-database.js";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getDatabase(app);
+const connected = ref(db, ".info/connected");
 
-let uidPromise = null;
-function ensureSignedIn() {
-  if (auth.currentUser) return Promise.resolve(auth.currentUser.uid);
-  if (!uidPromise) {
-    uidPromise = new Promise((resolve, reject) => {
-      const unsub = onAuthStateChanged(
-        auth,
-        (user) => {
-          if (user) {
-            unsub();
-            resolve(user.uid);
-          }
-        },
-        reject
-      );
-      signInAnonymously(auth).catch(reject);
-    });
-  }
-  return uidPromise;
+// getProfile() is synchronous immediately after the UI imports this module.
+await auth.authStateReady();
+let signingIn;
+
+async function ensureSignedIn() {
+  if (auth.currentUser) return auth.currentUser.uid;
+  signingIn ??= signInAnonymously(auth).finally(() => { signingIn = null; });
+  return (await signingIn).user.uid;
 }
 
-// ---------- Google sign-in (optional) ----------
 export async function signInWithGoogle() {
-  const provider = new GoogleAuthProvider();
-  const result = await signInWithPopup(auth, provider);
-  uidPromise = Promise.resolve(result.user.uid); // keep ensureSignedIn() in sync
-  return { name: result.user.displayName, photo: result.user.photoURL };
+  const { user } = await signInWithPopup(auth, new GoogleAuthProvider());
+  return { name: user.displayName, photo: user.photoURL };
 }
 
 export function getProfile() {
   const u = auth.currentUser;
-  if (!u || u.isAnonymous) return null;
-  return { name: u.displayName, photo: u.photoURL };
+  return u && !u.isAnonymous ? { name: u.displayName, photo: u.photoURL } : null;
 }
 
-function myDisplayName(fallback) {
-  const profile = getProfile();
-  return profile?.name || fallback;
+export const SLOT_ORDER = Object.freeze(["p1", "p2"]);
+const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const other = slot => slot === "p1" ? "p2" : "p1";
+
+function normalizeCode(raw) {
+  const code = String(raw ?? "").trim().toUpperCase();
+  if (!/^[A-HJ-NP-Z2-9]{5}$/.test(code)) throw new Error("Código de sala no válido.");
+  return code;
 }
 
-// ---------- rooms ----------
-const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no O/0/I/1 (ambiguous)
-export const SLOT_ORDER = ["p1", "p2", "p3", "p4"];
-
-function randomCode(len = 5) {
-  let c = "";
-  for (let i = 0; i < len; i++) c += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
-  return c;
+function checkSlot(slot) {
+  if (!SLOT_ORDER.includes(slot)) throw new Error("Asiento no válido.");
 }
 
 function roomRef(code) {
-  return ref(db, `rooms/${code}`);
+  return ref(db, `rooms/${normalizeCode(code)}`);
+}
+
+function player(uid, slot) {
+  const name = getProfile()?.name?.trim().slice(0, 64) || `Jugador ${slot.slice(1)}`;
+  return { uid, name, presence: { disconnectedAt: serverTimestamp() } };
+}
+
+// A compact permutation is straightforward to validate in RTDB rules.
+function freshGame(round, seq, scores) {
+  return {
+    round, seq, scores, turn: round % 2 ? "p1" : "p2",
+    rackOrder: generateRackOrder().map(n => n.toString(16)).join(""),
+  };
+}
+
+function decodeRack(game) {
+  return Array.from(game.rackOrder, n => parseInt(n, 16));
+}
+
+function roomView({ game, players }) {
+  const seats = {};
+  for (const [slot, { uid, name, presence }] of Object.entries(players)) {
+    seats[slot] = { uid, name, online: !!presence.connections };
+    if (!presence.connections) seats[slot].disconnectedAt = presence.disconnectedAt;
+  }
+  return {
+    ...game, rackOrder: decodeRack(game), groups: game.groups ?? {},
+    players: seats, status: seats.p2 ? "playing" : "waiting",
+  };
+}
+
+// A seat outlives the lobby listener. Each connection gets its own key so
+// a delayed disconnect from a previous tab can't evict the new one.
+const sessions = new Map();
+
+function stopPresence(code) {
+  const session = sessions.get(code);
+  sessions.delete(code);
+  session?.stop();
+}
+
+async function startPresence(code, slot, uid) {
+  const current = sessions.get(code);
+  if (current?.uid === uid && current.slot === slot) return current.ready;
+  stopPresence(code);
+  const presence = child(roomRef(code), `players/${slot}/presence`);
+  const session = { slot, uid, errors: new Set() };
+  sessions.set(code, session);
+  session.ready = new Promise((resolve, reject) => {
+    let generation = 0;
+    const unsub = onValue(connected, async snap => {
+      const attempt = ++generation;
+      if (!snap.val()) return;
+      const key = push(child(presence, "connections")).key;
+      try {
+        // Queue removal before announcing this connection, including on reload.
+        await onDisconnect(presence).update({
+          [`connections/${key}`]: null, disconnectedAt: serverTimestamp(),
+        });
+        if (attempt !== generation) return;
+        const connection = child(presence, `connections/${key}`);
+        await set(connection, true);
+        if (attempt === generation) resolve();
+        // A write sent before a drop can be acknowledged/replayed after
+        // reconnect, when its original onDisconnect has already fired.
+        else await remove(connection);
+      } catch (error) {
+        if (attempt !== generation) return;
+        reject(error);
+        stopPresence(code);
+        session.errors.forEach(report => report(error));
+      }
+    }, reject);
+    session.stop = () => {
+      generation++;
+      unsub();
+      reject(new Error("La sesión ha terminado."));
+    };
+  });
+  try {
+    await session.ready;
+  } catch (error) {
+    if (sessions.get(code) === session) stopPresence(code);
+    throw error;
+  }
 }
 
 export async function createRoom() {
-  await ensureSignedIn();
-  const code = randomCode();
-  const rackOrder = generateRackOrder();
-  const name = myDisplayName("Jugador 1");
-
-  await set(roomRef(code), {
-    status: "waiting",
-    turn: "p1",
-    players: { p1: { name } },
-    scores: { p1: 0, p2: 0, p3: 0, p4: 0 },
-    groups: {},
-    rackOrder,
-    createdAt: Date.now(),
-  });
-
-  onDisconnect(ref(db, `rooms/${code}/players/p1`)).remove();
-
-  return { code, playerId: "p1", rackOrder, name };
+  const uid = await ensureSignedIn();
+  const p1 = player(uid, "p1");
+  const game = freshGame(1, 0, { p1: 0, p2: 0 });
+  for (let attempt = 0; ; attempt++) {
+    const code = Array.from(crypto.getRandomValues(new Uint8Array(5)), n => alphabet[n % 32]).join("");
+    try {
+      // The create-only rule is the atomic collision check.
+      await set(roomRef(code), { createdAt: serverTimestamp(), players: { p1 }, game });
+    } catch (error) {
+      if (error.code !== "PERMISSION_DENIED" || attempt >= 2) throw error;
+      continue;
+    }
+    await startPresence(code, "p1", uid);
+    return { code, playerId: "p1", rackOrder: decodeRack(game), name: p1.name };
+  }
 }
 
-export async function joinRoom(codeRaw) {
-  await ensureSignedIn();
-  const code = codeRaw.trim().toUpperCase();
-  const snap = await get(roomRef(code));
-
-  if (!snap.exists()) throw new Error("Esa sala no existe.");
-  const room = snap.val();
-
-  const slot = SLOT_ORDER.find((s) => !room.players?.[s]);
-  if (!slot) throw new Error("Esa sala ya está completa (máximo 4 jugadores).");
-
-  const name = myDisplayName(`Jugador ${SLOT_ORDER.indexOf(slot) + 1}`);
-  await update(ref(db, `rooms/${code}/players`), { [slot]: { name } });
-  await update(roomRef(code), { status: "playing" });
-  onDisconnect(ref(db, `rooms/${code}/players/${slot}`)).remove();
-
-  return { code, playerId: slot, rackOrder: room.rackOrder, name };
+async function readRoom(code) {
+  const room = (await get(roomRef(code))).val();
+  if (!room?.game) throw new Error("Esa sala no existe o ha caducado.");
+  return room;
 }
 
-export function listenRoom(code, callbacks) {
-  let lastShotTs = null;
-  let lastCorrectionTs = null;
+export async function joinRoom(raw) {
+  const code = normalizeCode(raw);
+  const uid = await ensureSignedIn();
+  const p2 = player(uid, "p2");
+  // The conditional seat insert *is* the lock/status; no read/write gap.
+  try {
+    await set(child(roomRef(code), "players/p2"), p2);
+  } catch (error) {
+    if (error.code !== "PERMISSION_DENIED") throw error;
+    throw new Error("Sala no disponible: no existe, está llena o ya juegas en ella.");
+  }
+  const { game } = await readRoom(code);
+  await startPresence(code, "p2", uid);
+  return { code, playerId: "p2", rackOrder: decodeRack(game), name: p2.name };
+}
 
-  const unsub = onValue(roomRef(code), (snap) => {
-    const room = snap.val();
-    if (!room) return;
+export async function rejoinRoom(raw, playerId, _name) {
+  const code = normalizeCode(raw);
+  checkSlot(playerId);
+  const uid = await ensureSignedIn();
+  const { players, game } = await readRoom(code);
+  const seat = players[playerId];
+  if (seat?.uid !== uid) throw new Error("Este asiento pertenece a otro jugador.");
+  await startPresence(code, playerId, uid);
+  return {
+    code, playerId, name: seat.name, rackOrder: decodeRack(game),
+    status: players.p2 ? "playing" : "waiting",
+  };
+}
 
-    callbacks.onStatus?.(room.status);
-    callbacks.onTurn?.(room.turn);
-    callbacks.onScores?.(room.scores);
-    callbacks.onPlayers?.(room.players);
-    callbacks.onGroups?.(room.groups);
-    callbacks.onGameOver?.(room.gameOver);
-    callbacks.onFoul?.(room.foul);
-
-    if (room.shot && room.shot.ts !== lastShotTs) {
-      lastShotTs = room.shot.ts;
-      callbacks.onShot?.(room.shot);
+export function listenRoom(raw, { onRoom, onError, onConnected }) {
+  const code = normalizeCode(raw);
+  const session = sessions.get(code);
+  const report = error => onError?.(error);
+  session?.errors.add(report);
+  const offConnection = onValue(connected, snap => onConnected?.(snap.val() === true), report);
+  const offRoom = onValue(roomRef(code), snap => {
+    // Local onDisconnect events can also fire after the room was removed.
+    if (!snap.hasChild("game")) {
+      stopPresence(code);
+      onRoom(null);
+    } else {
+      onRoom(roomView(snap.val()));
     }
-    if (room.correction && room.correction.ts !== lastCorrectionTs) {
-      lastCorrectionTs = room.correction.ts;
-      callbacks.onCorrection?.(room.correction);
-    }
-  });
+  }, report);
+  return () => {
+    offRoom();
+    offConnection();
+    session?.errors.delete(report);
+  };
+}
 
-  return unsub;
+export async function leaveRoom(raw, playerId) {
+  const code = normalizeCode(raw);
+  checkSlot(playerId);
+  const uid = await ensureSignedIn();
+  const room = (await get(roomRef(code))).val();
+  if (room && room.players?.[playerId]?.uid !== uid) throw new Error("No es tu asiento.");
+  if (room) await remove(roomRef(code));
+  stopPresence(code);
+}
+
+// Only transact on the game: presence changes never invalidate a shot. Don't
+// render optimistic results or retry a stale correction against a later shot.
+// A competing rematch vote is safe to re-evaluate within the same round.
+async function changeGame(code, slot, change, vote = false) {
+  checkSlot(slot);
+  const session = sessions.get(normalizeCode(code));
+  if (session?.slot !== slot || auth.currentUser?.uid !== session.uid) {
+    throw new Error("Vuelve a entrar en la sala.");
+  }
+  const gameRef = child(roomRef(code), "game");
+  const initial = (await get(gameRef)).val();
+  if (!initial) throw new Error("La sala ha terminado.");
+  const result = await runTransaction(gameRef, current => {
+    // An initial callback can receive null when the SDK cache is empty.
+    const game = current ?? initial;
+    if (game.round !== initial.round || (!vote && game.seq !== initial.seq)) return;
+    return change(game, game.seq + 1);
+  }, { applyLocally: false });
+  if (!result.committed && !vote) throw new Error("La jugada ya no es válida.");
 }
 
 export function sendShot(code, playerId, vx, vy) {
-  return update(roomRef(code), {
-    shot: { by: playerId, vx, vy, ts: Date.now() },
+  return changeGame(code, playerId, (game, seq) => {
+    if (game.turn !== playerId || game.shot || game.gameOver || game.correction?.ballInHand) return;
+    return { ...game, seq, shot: { by: playerId, vx, vy, ts: seq } };
   });
 }
 
-export function sendCorrection(code, playerId, balls, nextTurn, extra = {}) {
-  const updates = {
-    correction: { by: playerId, balls, ts: Date.now() },
-    turn: nextTurn,
+function finished(game, seq, winner, reason) {
+  checkSlot(winner);
+  return {
+    ...game, seq, shot: null, foul: null,
+    gameOver: { winner, reason: reason ?? "", ts: seq },
+    scores: { ...game.scores, [winner]: game.scores[winner] + 1 },
   };
-  if (extra.newScore !== undefined) updates[`scores/${playerId}`] = extra.newScore;
-  if (extra.groups !== undefined) updates.groups = extra.groups;
-  if (extra.gameOver !== undefined) updates.gameOver = extra.gameOver;
-  if (extra.foul !== undefined) updates.foul = extra.foul;
-  if (extra.scoreSlot !== undefined) updates["scores/" + extra.scoreSlot] = extra.scoreValue;
-  if (extra.ballInHand !== undefined) updates.correction.ballInHand = extra.ballInHand;
-  return update(roomRef(code), updates);
 }
 
-export async function rejoinRoom(code, playerId, name) {
-  await ensureSignedIn();
-  const snap = await get(roomRef(code));
-  if (!snap.exists()) throw new Error("Esa sala no existe.");
-  const room = snap.val();
-  const occupant = room.players?.[playerId];
-  if (occupant && name && occupant.name && occupant.name !== name) {
-    throw new Error("Ese asiento ya está ocupado.");
-  }
-  const seatName = name || occupant?.name || "Jugador";
-  await update(ref(db, "rooms/" + code + "/players"), { [playerId]: { name: seatName } });
-  onDisconnect(ref(db, "rooms/" + code + "/players/" + playerId)).remove();
-  return { code, playerId, rackOrder: room.rackOrder, name: seatName, status: room.status };
+export function sendCorrection(code, playerId, balls, nextTurn, extra = {}) {
+  checkSlot(nextTurn);
+  return changeGame(code, playerId, (game, seq) => {
+    if (game.turn !== playerId || game.gameOver || (!game.shot && !game.correction?.ballInHand)) return;
+    const result = {
+      ...game, seq, shot: null, turn: nextTurn, groups: extra.groups ?? game.groups ?? null,
+      correction: { balls, by: playerId, ballInHand: extra.ballInHand ?? false, ts: seq },
+      foul: extra.foul ? { by: playerId, reason: extra.foul.reason, ts: seq } : null,
+    };
+    if (!extra.gameOver) return result;
+    const { winner, reason } = extra.gameOver;
+    // Derive the point from committed scores, never a caller-supplied total.
+    const end = finished(result, seq, winner, reason);
+    if ((extra.scoreSlot != null && extra.scoreSlot !== winner) ||
+        (extra.scoreValue != null && extra.scoreValue !== end.scores[winner])) return;
+    return end;
+  });
 }
 
-export async function leaveRoom(code, playerId) {
-  try {
-    await remove(ref(db, `rooms/${code}/players/${playerId}`));
-  } catch (e) {
-    // room may already be gone — fine to ignore
-  }
+export function claimTimeout(code, playerId) {
+  return changeGame(code, playerId, (game, seq) => {
+    if (!game.gameOver) return finished(game, seq, playerId, "Desconexión del rival");
+  });
 }
 
-// ---------- leaderboard ----------
+export function requestRematch(code, playerId) {
+  return changeGame(code, playerId, (game, seq) => {
+    if (!game.gameOver || game.rematch?.[playerId]) return;
+    if (game.rematch?.[other(playerId)]) return freshGame(game.round + 1, seq, game.scores);
+    return { ...game, seq, rematch: { [playerId]: true } };
+  }, true);
+}
+
 export async function submitScore(name, timeMs) {
+  const time = Math.round(timeMs);
+  if (!Number.isFinite(timeMs) || time < 1000 || time > 86400000) {
+    throw new Error("Tiempo no válido.");
+  }
+  const clean = String(name ?? "").replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 24).trim();
   await ensureSignedIn();
-  const cleanName = (name || "Jugador").trim().slice(0, 24) || "Jugador";
   await set(push(ref(db, "leaderboard")), {
-    name: cleanName,
-    timeMs: Math.round(timeMs),
-    createdAt: Date.now(),
+    name: clean || "Jugador", timeMs: time, createdAt: serverTimestamp(),
   });
 }
 
 export async function listenLeaderboard(callback, max = 10, onError) {
-  // The leaderboard query needs an authenticated session, same as rooms.
   await ensureSignedIn();
-  const q = query(ref(db, "leaderboard"), orderByChild("timeMs"), limitToFirst(max));
-  const unsub = onValue(q, (snap) => {
+  const count = Number.isInteger(max) ? Math.max(1, Math.min(max, 100)) : 10;
+  const q = query(ref(db, "leaderboard"), orderByChild("timeMs"), limitToFirst(count));
+  return onValue(q, snap => {
     const rows = [];
-    snap.forEach((child) => rows.push({ id: child.key, ...child.val() }));
-    rows.sort((a, b) => a.timeMs - b.timeMs);
+    snap.forEach(row => { rows.push({ id: row.key, ...row.val() }); });
     callback(rows);
-  }, (err) => onError?.(err));
-  return unsub;
+  }, error => onError?.(error));
 }

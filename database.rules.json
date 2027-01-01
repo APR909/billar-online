@@ -1,0 +1,183 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "rooms": {
+      "$code": {
+        ".read": "(auth != null && (!data.exists() || (data.child('players/p1/uid').val() == auth.uid || data.child('players/p2/uid').val() == auth.uid)))",
+        ".write": "(auth != null && $code.matches(/^[A-HJ-NP-Z2-9]{5}$/) && ((!data.exists() && newData.child('players/p1/uid').val() == auth.uid && (!newData.child('players/p2').exists())) || ((data.child('players/p1/uid').val() == auth.uid || data.child('players/p2/uid').val() == auth.uid) && !newData.exists())))",
+        ".validate": "(newData.hasChildren([\"createdAt\",\"players\",\"game\"]) && newData.child('players/p1').exists())",
+        "createdAt": {
+          ".validate": "newData.val() == now"
+        },
+        "players": {
+          "p1": {
+            ".validate": "(newData.hasChildren([\"uid\",\"name\",\"presence\"]) && (data.exists() || (newData.child('uid').val() == auth.uid && (!newData.child('presence/connections').exists()))))",
+            "uid": {},
+            "name": {
+              ".validate": "newData.isString() && newData.val().length <= 64 && newData.val().matches(/^[^\u0000- \u007f]([^\u0000-\u001f\u007f]*[^\u0000- \u007f])?$/)"
+            },
+            "presence": {
+              ".write": "(auth != null && data.parent().child('uid').val() == auth.uid && newData.exists() && (data.child('connections').exists() || data.child('disconnectedAt').val() + 60000 > now || !data.parent().parent().parent().child('players/p2/presence/connections').exists() || data.parent().parent().parent().child('game/gameOver').exists()))",
+              ".validate": "(newData.hasChildren([\"disconnectedAt\"]) && (newData.child('disconnectedAt').val() == now || (data.child('disconnectedAt').val() == newData.child('disconnectedAt').val())))",
+              "disconnectedAt": {},
+              "connections": {
+                ".validate": "newData.hasChildren()",
+                "$connection": {
+                  ".validate": "($connection.matches(/^[-_a-zA-Z0-9]{20}$/) && newData.val() == true)"
+                }
+              },
+              "$other": {
+                ".validate": false
+              }
+            },
+            "$other": {
+              ".validate": false
+            }
+          },
+          "p2": {
+            ".validate": "(newData.hasChildren([\"uid\",\"name\",\"presence\"]) && (data.exists() || (newData.child('uid').val() == auth.uid && (!newData.child('presence/connections').exists()))))",
+            "uid": {},
+            "name": {
+              ".validate": "newData.isString() && newData.val().length <= 64 && newData.val().matches(/^[^\u0000- \u007f]([^\u0000-\u001f\u007f]*[^\u0000- \u007f])?$/)"
+            },
+            "presence": {
+              ".write": "(auth != null && data.parent().child('uid').val() == auth.uid && newData.exists() && (data.child('connections').exists() || data.child('disconnectedAt').val() + 60000 > now || !data.parent().parent().parent().child('players/p1/presence/connections').exists() || data.parent().parent().parent().child('game/gameOver').exists()))",
+              ".validate": "(newData.hasChildren([\"disconnectedAt\"]) && (newData.child('disconnectedAt').val() == now || (data.child('disconnectedAt').val() == newData.child('disconnectedAt').val())))",
+              "disconnectedAt": {},
+              "connections": {
+                ".validate": "newData.hasChildren()",
+                "$connection": {
+                  ".validate": "($connection.matches(/^[-_a-zA-Z0-9]{20}$/) && newData.val() == true)"
+                }
+              },
+              "$other": {
+                ".validate": false
+              }
+            },
+            "$other": {
+              ".validate": false
+            },
+            ".write": "(auth != null && !data.exists() && newData.exists() && data.parent().child('p1/uid').exists() && data.parent().child('p1/uid').val() != auth.uid && newData.child('uid').val() == auth.uid)"
+          },
+          "$other": {
+            ".validate": false
+          }
+        },
+        "game": {
+          ".write": "(auth != null && data.exists() && newData.exists() && data.parent().child('players/p2/uid').exists() && ((data.parent().child('players/p1/uid').val() == auth.uid && data.parent().child('players/p1/presence/connections').exists()) || (data.parent().child('players/p2/uid').val() == auth.uid && data.parent().child('players/p2/presence/connections').exists())))",
+          ".validate": "(newData.hasChildren([\"turn\",\"scores\",\"round\",\"seq\",\"rackOrder\"]) && (newData.child('turn').val() == 'p1' || newData.child('turn').val() == 'p2') && ((!data.exists() && (!newData.child('shot').exists() && !newData.child('correction').exists() && !newData.child('foul').exists() && !newData.child('groups').exists() && !newData.child('gameOver').exists() && !newData.child('rematch').exists()) && newData.child('round').val() == 1 && newData.child('turn').val() == 'p1' && newData.child('seq').val() == 0 && newData.child('scores/p1').val() == 0 && newData.child('scores/p2').val() == 0) || (data.exists() && newData.child('seq').val() == data.child('seq').val() + 1 && (((!data.child('gameOver').exists() && newData.child('gameOver/winner').val() == 'p1') && newData.child('scores/p1').val() == data.child('scores/p1').val() + 1) || (!(!data.child('gameOver').exists() && newData.child('gameOver/winner').val() == 'p1') && (data.child('scores/p1').val() == newData.child('scores/p1').val()))) && (((!data.child('gameOver').exists() && newData.child('gameOver/winner').val() == 'p2') && newData.child('scores/p2').val() == data.child('scores/p2').val() + 1) || (!(!data.child('gameOver').exists() && newData.child('gameOver/winner').val() == 'p2') && (data.child('scores/p2').val() == newData.child('scores/p2').val()))) && ((!data.child('gameOver').exists() && (!newData.child('rematch').exists()) && (data.child('round').val() == newData.child('round').val()) && ((((data.parent().child('players/p1/uid').val() == auth.uid && data.child('turn').val() == 'p1') || (data.parent().child('players/p2/uid').val() == auth.uid && data.child('turn').val() == 'p2')) && ((!data.child('shot').exists() && data.child('correction/ballInHand').val() != true && data.parent().child('players/p1/presence/connections').exists() && data.parent().child('players/p2/presence/connections').exists() && newData.child('shot').exists() && (data.child('turn').val() == newData.child('turn').val() && data.child('groups/p1').val() == newData.child('groups/p1').val() && data.child('correction/ts').val() == newData.child('correction/ts').val()) && (!newData.child('foul').exists() && !newData.child('gameOver').exists())) || ((!newData.child('shot').exists()) && newData.child('correction/ts').val() == newData.child('seq').val() && newData.child('correction/by').val() == data.child('turn').val() && ((data.child('shot').exists() && (!data.child('groups').exists() || (data.child('groups/p1').val() == newData.child('groups/p1').val())) && ((newData.child('gameOver').exists() && (!newData.child('foul').exists()) && newData.child('correction/ballInHand').val() == false) || (!newData.child('gameOver').exists() && newData.child('correction/ballInHand').val() == newData.child('foul').exists() && (!newData.child('foul').exists() || newData.child('turn').val() != data.child('turn').val())))) || (data.child('correction/ballInHand').val() == true && newData.child('correction/ballInHand').val() == false && (data.child('turn').val() == newData.child('turn').val() && data.child('groups/p1').val() == newData.child('groups/p1').val()) && (!newData.child('gameOver').exists() && !newData.child('foul').exists())))))) || ((!newData.child('shot').exists() && !newData.child('foul').exists()) && (data.child('turn').val() == newData.child('turn').val() && data.child('groups/p1').val() == newData.child('groups/p1').val() && data.child('correction/ts').val() == newData.child('correction/ts').val()) && newData.child('gameOver/reason').val() == 'Desconexión del rival' && ((data.parent().child('players/p1/uid').val() == auth.uid && newData.child('gameOver/winner').val() == 'p1' && !data.parent().child('players/p2/presence/connections').exists() && data.parent().child('players/p2/presence/disconnectedAt').val() + 60000 <= now) || (data.parent().child('players/p2/uid').val() == auth.uid && newData.child('gameOver/winner').val() == 'p2' && !data.parent().child('players/p1/presence/connections').exists() && data.parent().child('players/p1/presence/disconnectedAt').val() + 60000 <= now))))) || (data.child('gameOver').exists() && ((!data.child('rematch').exists() && (data.child('turn').val() == newData.child('turn').val() && data.child('groups/p1').val() == newData.child('groups/p1').val() && data.child('correction/ts').val() == newData.child('correction/ts').val()) && (data.child('round').val() == newData.child('round').val() && data.child('gameOver/ts').val() == newData.child('gameOver/ts').val() && data.child('gameOver/winner').val() == newData.child('gameOver/winner').val() && data.child('gameOver/reason').val() == newData.child('gameOver/reason').val()) && (!newData.child('shot').exists() && !newData.child('foul').exists()) && ((data.parent().child('players/p1/uid').val() == auth.uid && newData.child('rematch/p1').val() == true && (!newData.child('rematch/p2').exists())) || (data.parent().child('players/p2/uid').val() == auth.uid && newData.child('rematch/p2').val() == true && (!newData.child('rematch/p1').exists())))) || ((!newData.child('shot').exists() && !newData.child('correction').exists() && !newData.child('foul').exists() && !newData.child('groups').exists() && !newData.child('gameOver').exists() && !newData.child('rematch').exists()) && newData.child('round').val() == data.child('round').val() + 1 && ((newData.child('round').val() % 2 == 1 && newData.child('turn').val() == 'p1') || (newData.child('round').val() % 2 == 0 && newData.child('turn').val() == 'p2')) && ((data.parent().child('players/p1/uid').val() == auth.uid && data.child('rematch/p2').exists()) || (data.parent().child('players/p2/uid').val() == auth.uid && data.child('rematch/p1').exists())))))))))",
+          "turn": {},
+          "round": {},
+          "seq": {},
+          "scores": {
+            "p1": {},
+            "p2": {},
+            "$other": {
+              ".validate": false
+            }
+          },
+          "rackOrder": {
+            ".validate": "(newData.isString() && newData.val().length == 14 && newData.val().contains('1') && newData.val().contains('2') && newData.val().contains('3') && newData.val().contains('4') && newData.val().contains('5') && newData.val().contains('6') && newData.val().contains('7') && newData.val().contains('9') && newData.val().contains('a') && newData.val().contains('b') && newData.val().contains('c') && newData.val().contains('d') && newData.val().contains('e') && newData.val().contains('f') && (!data.exists() || newData.val() == data.val() || newData.parent().child('round').val() != data.parent().child('round').val()))"
+          },
+          "shot": {
+            ".validate": "(newData.hasChildren([\"by\",\"vx\",\"vy\",\"ts\"]) && newData.child('by').val() == data.parent().child('turn').val() && newData.child('ts').val() == newData.parent().child('seq').val() && newData.child('vx').isNumber() && newData.child('vy').isNumber() && newData.child('vx').val() * newData.child('vx').val() + newData.child('vy').val() * newData.child('vy').val() <= 1210001 && (newData.child('vx').val() != 0 || newData.child('vy').val() != 0))",
+            "by": {},
+            "vx": {},
+            "vy": {},
+            "ts": {},
+            "$other": {
+              ".validate": false
+            }
+          },
+          "groups": {
+            ".validate": "((newData.child('p1').val() == 'solid' && newData.child('p2').val() == 'stripe') || (newData.child('p1').val() == 'stripe' && newData.child('p2').val() == 'solid'))",
+            "p1": {},
+            "p2": {},
+            "$other": {
+              ".validate": false
+            }
+          },
+          "correction": {
+            ".validate": "(newData.hasChildren([\"by\",\"balls\",\"ballInHand\",\"ts\"]) && newData.child('ballInHand').isBoolean() && (newData.child('ts').val() != data.child('ts').val() || (data.child('by').val() == newData.child('by').val() && data.child('ballInHand').val() == newData.child('ballInHand').val())))",
+            "by": {},
+            "ballInHand": {},
+            "ts": {},
+            "$other": {
+              ".validate": false
+            },
+            "balls": {
+              ".validate": "newData.hasChildren([\"0\",\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\",\"8\",\"9\",\"10\",\"11\",\"12\",\"13\",\"14\",\"15\"])",
+              "$index": {
+                ".validate": "($index.matches(/^([0-9]|1[0-5])$/) && newData.hasChildren([\"x\",\"y\",\"potted\"]) && newData.child('x').isNumber() && newData.child('x').val() >= 0 && newData.child('x').val() <= 1392 && newData.child('y').isNumber() && newData.child('y').val() >= 0 && newData.child('y').val() <= 696 && newData.child('potted').isBoolean() && ((data.child('x').val() == newData.child('x').val() && data.child('y').val() == newData.child('y').val() && data.child('potted').val() == newData.child('potted').val()) || data.parent().parent().parent().child('shot').exists() && !newData.parent().parent().parent().child('shot').exists() && newData.parent().parent().child('ts').val() != data.parent().parent().child('ts').val() || ($index == '15' && data.parent().parent().child('ballInHand').val() == true && newData.parent().parent().child('ballInHand').val() == false && newData.child('potted').val() == false)))",
+                "x": {},
+                "y": {},
+                "potted": {},
+                "$other": {
+                  ".validate": false
+                }
+              }
+            }
+          },
+          "foul": {
+            ".validate": "(newData.hasChildren([\"by\",\"reason\",\"ts\"]) && newData.child('by').val() == data.parent().child('turn').val() && newData.child('ts').val() == newData.parent().child('seq').val())",
+            "by": {},
+            "ts": {},
+            "$other": {
+              ".validate": false
+            },
+            "reason": {
+              ".validate": "newData.isString() && newData.val().length <= 160"
+            }
+          },
+          "gameOver": {
+            ".validate": "(newData.hasChildren([\"winner\",\"reason\",\"ts\"]) && (newData.child('winner').val() == 'p1' || newData.child('winner').val() == 'p2') && (data.exists() || newData.child('ts').val() == newData.parent().child('seq').val()))",
+            "winner": {},
+            "ts": {},
+            "$other": {
+              ".validate": false
+            },
+            "reason": {
+              ".validate": "newData.isString() && newData.val().length <= 160"
+            }
+          },
+          "rematch": {
+            "p1": {},
+            "p2": {},
+            "$other": {
+              ".validate": false
+            }
+          },
+          "$other": {
+            ".validate": false
+          }
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
+    "leaderboard": {
+      ".indexOn": [
+        "timeMs"
+      ],
+      ".read": "auth != null && query.orderByChild == 'timeMs' && query.limitToFirst != null && query.limitToFirst <= 100",
+      "$id": {
+        ".write": "(auth != null && $id.matches(/^[-_a-zA-Z0-9]{20}$/) && !data.exists() && newData.exists())",
+        ".validate": "newData.hasChildren([\"timeMs\",\"name\",\"createdAt\"])",
+        "name": {
+          ".validate": "newData.isString() && newData.val().length <= 24 && newData.val().matches(/^[^\u0000- \u007f]([^\u0000-\u001f\u007f]*[^\u0000- \u007f])?$/)"
+        },
+        "timeMs": {
+          ".validate": "newData.isNumber() && newData.val() % 1 == 0 && newData.val() >= 1000 && newData.val() <= 86400000"
+        },
+        "createdAt": {
+          ".validate": "newData.val() == now"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    }
+  }
+}
