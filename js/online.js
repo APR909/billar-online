@@ -11,6 +11,40 @@ function saveSeat(seat) {
   } catch { /* Session storage may be disabled. */ }
 }
 
+
+// One active tab per seat. A later tab stays view-only until the active tab closes.
+function claimTab(active) {
+  const locks = globalThis.navigator?.locks;
+  if (!locks?.request) return () => {};
+  const name = "billar-seat:" + active.code + ":" + active.playerId;
+  let stopped = false;
+  let release;
+  const hold = () => new Promise(resolve => { release = resolve; });
+  const setSpectator = value => {
+    if (stopped || active.spectator === value) return;
+    active.spectator = value;
+    active.onTabChange?.();
+  };
+  locks.request(name, { ifAvailable: true }, async lock => {
+    if (stopped) return;
+    if (lock) {
+      setSpectator(false);
+      await hold();
+      return;
+    }
+    setSpectator(true);
+    await locks.request(name, async () => {
+      if (stopped) return;
+      setSpectator(false);
+      await hold();
+    });
+  }).catch(() => {});
+  return () => {
+    stopped = true;
+    release?.();
+  };
+}
+
 export function initOnline(ui) {
   let net, session;
   let attempt = 0;
@@ -33,6 +67,7 @@ export function initOnline(ui) {
   function detach() {
     const active = session;
     session = null;
+    active?.releaseTab?.();
     active?.stop?.();
     if (el("confirmDialog").open) el("confirmDialog").close("cancel");
     ui.leaveGame();
@@ -40,7 +75,9 @@ export function initOnline(ui) {
   }
 
   function leave() {
+    const spectator = session?.spectator;
     const active = detach();
+    if (spectator) return;
     saveSeat(null);
     if (active) net.leaveRoom(active.code, active.playerId).catch(console.error);
   }
@@ -65,8 +102,12 @@ export function initOnline(ui) {
     return Math.max(0, Math.ceil((since + DISCONNECT_MS - Date.now()) / 1000));
   }
 
+  const TAB_NOTICE = "Esta partida ya está abierta en otra pestaña";
+
   function status() {
-    if (!session || session.room?.gameOver) return "";
+    if (!session) return "";
+    if (session.spectator) return TAB_NOTICE;
+    if (session.room?.gameOver) return "";
     if (!session.connected) return "Reconectando…";
     if (session.offlineSince) return `Rival desconectado · ${remaining(session)} s para volver`;
     return "";
@@ -76,7 +117,7 @@ export function initOnline(ui) {
     if (!active.room?.gameOver) return;
     const votes = active.room.rematch || {};
     const voted = votes[active.playerId];
-    el("rematchBtn").disabled = Boolean(voted || status());
+    el("rematchBtn").disabled = Boolean(voted || status() || active.spectator);
     el("rematchStatus").textContent = status() || (voted ? "Esperando a tu rival…" :
       votes[opponent(active.playerId)] ? "Tu rival quiere la revancha." : "");
   }
@@ -122,8 +163,15 @@ export function initOnline(ui) {
     el("roomCodeBig").textContent = code;
     el("waitingStatus").textContent = "Conectando a la sala…";
     ui.screen("mpWaiting");
-    const active = { code, playerId, connected: true, pending: 0 };
+    const active = { code, playerId, connected: true, pending: 0, spectator: false };
     session = active;
+    active.releaseTab = claimTab(active);
+    active.onTabChange = () => {
+      if (session !== active) return;
+      if (active.spectator && active.room?.status === "waiting") el("waitingStatus").textContent = TAB_NOTICE;
+      ui.updateStatus();
+      rematchStatus(active);
+    };
     active.stop = net.listenRoom(code, {
       onRoom: room => handleRoom(active, room),
       onError: error => fail(active, error),
@@ -260,7 +308,7 @@ export function initOnline(ui) {
       return `Tú ${scores?.[session.playerId] || 0} · Rival ${scores?.[opponent(session.playerId)] || 0}`;
     },
     canAct() {
-      return session && !session.pending && !status() && !session.room.shot &&
+      return session && !session.spectator && !session.pending && !status() && !session.room.shot &&
         !session.room.gameOver && session.room.turn === session.playerId;
     },
     shoot: (vx, vy) => write((code, id) => net.sendShot(code, id, vx, vy), true),
@@ -278,7 +326,7 @@ export function initOnline(ui) {
     }, true),
     settle(game) {
       const { room, playerId } = session;
-      if (room.shot?.by !== playerId || room.gameOver) return;
+      if (session.spectator || room.shot?.by !== playerId || room.gameOver) return;
       const { turn, ballInHand, groups, foul, gameOver } = game;
       const extra = { ballInHand, groups, foul, gameOver };
       if (gameOver) {
@@ -288,6 +336,7 @@ export function initOnline(ui) {
       write((code, id) => net.sendCorrection(code, id, game.positions(), turn, extra), true);
     },
     rematch() {
+      if (session?.spectator) return;
       el("rematchBtn").disabled = true;
       write((code, id) => net.requestRematch(code, id));
     },

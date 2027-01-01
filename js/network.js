@@ -137,6 +137,55 @@ async function startPresence(code, slot, uid) {
   }
 }
 
+const ROOM_HISTORY = "billar-room-history";
+const ABANDON_MS = 15 * 60 * 1000;
+
+function rememberRoom(code) {
+  try {
+    const list = JSON.parse(localStorage.getItem(ROOM_HISTORY) || "[]").filter(item => item?.code !== code);
+    list.unshift({ code });
+    localStorage.setItem(ROOM_HISTORY, JSON.stringify(list.slice(0, 8)));
+  } catch { /* Storage may be disabled. */ }
+}
+
+function abandoned(room, cutoff) {
+  if (!room?.players) return false;
+  return Object.values(room.players).every(player => {
+    const presence = player.presence;
+    return !presence?.connections && (presence?.disconnectedAt ?? room.createdAt) <= cutoff;
+  });
+}
+
+// Only rooms this browser created or joined. At most three reads per create/join.
+async function sweepAbandoned(except) {
+  let list;
+  try { list = JSON.parse(localStorage.getItem(ROOM_HISTORY) || "[]"); } catch { return; }
+  if (!Array.isArray(list)) return;
+  const cutoff = Date.now() - ABANDON_MS;
+  let checked = 0;
+  const keep = [];
+  for (const item of list) {
+    if (!item?.code || item.code === except || checked >= 3) {
+      if (item?.code) keep.push(item);
+      continue;
+    }
+    checked++;
+    try {
+      const room = (await get(roomRef(item.code))).val();
+      if (!room) continue;
+      if (!abandoned(room, cutoff)) { keep.push(item); continue; }
+      const result = await runTransaction(roomRef(item.code), current => {
+        if (current == null) return null;
+        return abandoned(current, cutoff) ? null : undefined;
+      }, { applyLocally: false });
+      if (!result.committed && result.snapshot?.val()) keep.push(item);
+    } catch {
+      keep.push(item);
+    }
+  }
+  try { localStorage.setItem(ROOM_HISTORY, JSON.stringify(keep.slice(0, 8))); } catch {}
+}
+
 export async function createRoom() {
   const uid = await ensureSignedIn();
   const p1 = player(uid, "p1");
@@ -151,6 +200,8 @@ export async function createRoom() {
       continue;
     }
     await startPresence(code, "p1", uid);
+    rememberRoom(code);
+    sweepAbandoned(code).catch(() => {});
     return { code, playerId: "p1", rackOrder: decodeRack(game), name: p1.name };
   }
 }
@@ -174,6 +225,8 @@ export async function joinRoom(raw) {
   }
   const { game } = await readRoom(code);
   await startPresence(code, "p2", uid);
+  rememberRoom(code);
+  sweepAbandoned(code).catch(() => {});
   return { code, playerId: "p2", rackOrder: decodeRack(game), name: p2.name };
 }
 
