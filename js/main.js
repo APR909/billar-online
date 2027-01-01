@@ -1,5 +1,5 @@
 import { drawTable } from "./table.js";
-import { drawTableEffects, flarePocket, initEffectsToggle, startSoulPool } from "./visuals.js";
+import { startTableEffects, flarePocket, initEffectsToggle, startSoulPool } from "./visuals.js";
 import { STEP_SECONDS } from "./physics.js";
 import { Game, validPlacement, cpuShot, opponent, targetGroup } from "./game.js";
 import { createInput, drawAim, MAX_SHOT_SPEED } from "./input.js";
@@ -240,7 +240,6 @@ function render(now) {
     if (game.shot) invalidate();
   }
   drawTable(ctx);
-  drawTableEffects(ctx, now);
   for (const ball of game.balls) ball.draw(ctx);
   if (canShoot()) drawAim(ctx, game.cue, input, game.turn === "p2" ? "#4DD0FF" : "#caa06a", game.balls);
   if (ghost && game.ballInHand && canAct()) {
@@ -356,4 +355,5 @@ el("btnMusicToggle").onclick = () => el("btnMusicToggle").setAttribute("aria-pre
 initEffectsToggle(el("btnEffectsToggle"));
 el("btnEffectsToggle").addEventListener("click", invalidate);
 startSoulPool(el("soulPool"));
+startTableEffects(canvas, () => Boolean(game));
 initLeaderboard();
