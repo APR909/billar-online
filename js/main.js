@@ -3,7 +3,7 @@ import { drawTableEffects, flarePocket, initEffectsToggle, startSoulPool } from 
 import { createRack } from "./rack.js";
 import { stepPhysics, isSettled } from "./physics.js";
 import { createInput, drawAim, MAX_SHOT_SPEED } from "./input.js";
-import { playStrike, playBallHit, playCushionHit, playPot, startMusic, toggleMusic } from "./sound.js";
+import { playStrike, playBallHit, playCushionHit, playPot, startMusic, toggleMusic, isMusicMuted } from "./sound.js";
 
 // =========================================================
 // DOM
@@ -975,6 +975,7 @@ document.getElementById("btnTitleContinue").addEventListener("click", () => {
 });
 
 const btnMusicToggle = document.getElementById("btnMusicToggle");
+btnMusicToggle.setAttribute("aria-pressed", String(!isMusicMuted()));
 btnMusicToggle.addEventListener("click", () => {
   const playing = toggleMusic();
   btnMusicToggle.setAttribute("aria-pressed", String(playing));
