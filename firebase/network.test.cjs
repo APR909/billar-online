@@ -1013,6 +1013,10 @@ test("rules restrict room settings, timer expiry, series scores and heartbeats",
     scores: { ...shooting.scores, p2: shooting.scores.p2 + 1 },
     turnAt: sdk.serverTimestamp(),
   };
+  await assertFails(B.child("game").set({
+    ...end, gameOver: { ...end.gameOver, reason: "Desconexión del rival" },
+    series: { p1: 0, p2: 1 },
+  }));
   await assertFails(B.child("game").set({ ...end, series: { p1: 0, p2: 2 } }));
   await assertFails(B.child("game").set({ ...end, series: { p1: 1, p2: 0 } }));
   await assertFails(B.child("game").set({ ...end, series: { p1: 0, p2: 0 } }));

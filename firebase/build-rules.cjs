@@ -252,7 +252,9 @@ const timerRule = any(
   all("!data.exists()", absent("turnAt")),
   all("data.exists()", existingTimerRule));
 
-const advance = all("data.exists()", `${next("seq")} == ${old("seq")} + 1`, ...scores,
+const forfeitReason = any("!" + any(timed, isSeries), next("gameOver/reason") + " != 'Desconexión del rival'",
+  all(was("gameOver"), same("gameOver/reason")), timeout);
+const advance = all("data.exists()", forfeitReason, `${next("seq")} == ${old("seq")} + 1`, ...scores,
   any(play, all(was("gameOver"), endTransition)), seriesRule, timerRule);
 
 const canonicalRack = "CANONICAL_INITIAL_RACK";
