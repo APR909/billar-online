@@ -15,7 +15,7 @@ function removeControls(raw) {
 }
 
 export function filterName(raw) {
-  let name = removeControls(raw).slice(0, 16);
+  let name = removeControls(String(raw ?? "").trimStart()).trimStart().slice(0, 16);
   const last = name.charCodeAt(name.length - 1);
   if (last >= 0xd800 && last <= 0xdbff) name = name.slice(0, -1);
   return name;
