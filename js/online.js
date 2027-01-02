@@ -156,7 +156,7 @@ export function initOnline(ui) {
     for (const p of Object.values(room.players)) {
       if (!p.online) paused = true;
     }
-    const ms = Math.max(0, start + limit * 1000 - time);
+    const ms = Math.min(limit * 1000, Math.max(0, start + limit * 1000 - time));
     return { ms, seconds: Math.ceil(ms / 1000), paused, moving: Boolean(room.shot), turn: room.turn, limit };
   }
 
