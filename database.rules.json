@@ -17,6 +17,23 @@
             "name": {
               ".validate": "newData.isString() && newData.val().length <= 64 && newData.val().matches(/^[^\u0000- \u007f]([^\u0000-\u001f\u007f]*[^\u0000- \u007f])?$/)"
             },
+            "nickname": {
+              ".write": "(auth != null && data.parent().child('uid').val() == auth.uid && newData.exists())",
+              ".validate": "(newData.isString() && newData.val().length <= 16 && newData.val().matches(/^[^\u0000- \u007f]([^\u0000-\u001f\u007f]*[^\u0000- \u007f])?$/) && !newData.val().contains('<') && !newData.val().contains('>'))"
+            },
+            "reaction": {
+              ".write": "(auth != null && data.parent().child('uid').val() == auth.uid && newData.exists())",
+              ".validate": "(newData.hasChildren([\"emote\",\"ts\"]) && (!data.exists() || now - data.child('ts').val() >= 2000))",
+              "emote": {
+                ".validate": "(newData.isString() && (newData.val() == 'fire' || newData.val() == 'skull' || newData.val() == 'laugh' || newData.val() == 'clap' || newData.val() == 'devil'))"
+              },
+              "ts": {
+                ".validate": "newData.isNumber() && newData.val() == now"
+              },
+              "$other": {
+                ".validate": false
+              }
+            },
             "presence": {
               ".write": "(auth != null && data.parent().child('uid').val() == auth.uid && newData.exists() && (data.child('connections').exists() || data.child('disconnectedAt').val() + 60000 > now || !data.parent().parent().parent().child('players/p2/presence/connections').exists() || data.parent().parent().parent().child('game/gameOver').exists()))",
               ".validate": "(newData.hasChildren([\"disconnectedAt\"]) && (newData.child('disconnectedAt').val() == now || (data.child('disconnectedAt').val() == newData.child('disconnectedAt').val())))",
@@ -40,6 +57,23 @@
             "uid": {},
             "name": {
               ".validate": "newData.isString() && newData.val().length <= 64 && newData.val().matches(/^[^\u0000- \u007f]([^\u0000-\u001f\u007f]*[^\u0000- \u007f])?$/)"
+            },
+            "nickname": {
+              ".write": "(auth != null && data.parent().child('uid').val() == auth.uid && newData.exists())",
+              ".validate": "(newData.isString() && newData.val().length <= 16 && newData.val().matches(/^[^\u0000- \u007f]([^\u0000-\u001f\u007f]*[^\u0000- \u007f])?$/) && !newData.val().contains('<') && !newData.val().contains('>'))"
+            },
+            "reaction": {
+              ".write": "(auth != null && data.parent().child('uid').val() == auth.uid && newData.exists())",
+              ".validate": "(newData.hasChildren([\"emote\",\"ts\"]) && (!data.exists() || now - data.child('ts').val() >= 2000))",
+              "emote": {
+                ".validate": "(newData.isString() && (newData.val() == 'fire' || newData.val() == 'skull' || newData.val() == 'laugh' || newData.val() == 'clap' || newData.val() == 'devil'))"
+              },
+              "ts": {
+                ".validate": "newData.isNumber() && newData.val() == now"
+              },
+              "$other": {
+                ".validate": false
+              }
             },
             "presence": {
               ".write": "(auth != null && data.parent().child('uid').val() == auth.uid && newData.exists() && (data.child('connections').exists() || data.child('disconnectedAt').val() + 60000 > now || !data.parent().parent().parent().child('players/p1/presence/connections').exists() || data.parent().parent().parent().child('game/gameOver').exists()))",

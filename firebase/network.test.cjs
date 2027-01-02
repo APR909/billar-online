@@ -8,6 +8,7 @@ const vm = require("node:vm");
 const { initializeTestEnvironment, assertFails } = require("@firebase/rules-unit-testing");
 const sdk = require("firebase/database");
 const { cleanRooms } = require("./cleanup");
+let social;
 const source = name => readFileSync(join(__dirname, "..", name), "utf8");
 const rack = [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15];
 const balls = Array.from({ length: 16 }, (_, i) => ({ x: 200 + 35 * i, y: 150, potted: false }));
@@ -15,6 +16,7 @@ const projectId = "demo-billar-network";
 let env;
 
 before(async () => {
+  social = await import("../js/social.js");
   env = await initializeTestEnvironment({
     projectId,
     database: {
@@ -36,6 +38,7 @@ async function client(uid, anonymous = false) {
   const imports = {
     "firebase-config.js": { firebaseConfig: {} },
     "rack.js": { generateRackOrder: () => rack },
+    "social.js": social,
     "firebase-app.js": { initializeApp: () => ({}) },
     "firebase-auth.js": {
       getAuth: () => auth, GoogleAuthProvider: class {}, signInWithPopup: () => ({ user }),
@@ -263,9 +266,13 @@ async function onlineUI(net, seat) {
     source("js/online.js").replaceAll('import("./network.js")', "loadNetwork()"),
     { context },
   );
-  await mod.link(async () => new vm.SyntheticModule(["opponent"], function () {
-    this.setExport("opponent", slot => slot === "p1" ? "p2" : "p1");
-  }, { context }));
+  await mod.link(async path => {
+    const exports = path.endsWith("social.js") ? social :
+      { opponent: slot => slot === "p1" ? "p2" : "p1" };
+    return new vm.SyntheticModule(Object.keys(exports), function () {
+      Object.entries(exports).forEach(([key, value]) => this.setExport(key, value));
+    }, { context });
+  });
   await mod.evaluate();
   const online = mod.namespace.initOnline({
     screen(id) { state.screen = id; },
@@ -417,4 +424,79 @@ test("creating a room deletes this browser's abandoned rooms older than 15 minut
   assert.equal((await a.db.ref("rooms/" + recent.code).once("value")).val() !== null, true);
   assert.equal((await a.db.ref("rooms/" + next.code).once("value")).val() !== null, true);
   await a.net.leaveRoom(next.code, "p1");
+});
+
+test("nicknames and reactions are owner-only, validated and rate-limited", async () => {
+  const a = await client("social-a", false);
+  const b = await client("social-b", false);
+  const c = await client("social-c", false);
+  await assert.rejects(c.net.joinRoom("ZZZZZ"), /no existe/);
+  const { code } = await a.net.createRoom("  <Ana>  ");
+  await b.net.joinRoom(code, "Bruno el de nombre larguísimo");
+  await assert.rejects(c.net.joinRoom(code), /llena/);
+
+  const path = "rooms/" + code + "/players/";
+  const db = uid => env.authenticatedContext(uid).database();
+  const A = db("social-a"), B = db("social-b"), C = db("social-c");
+  const anon = env.unauthenticatedContext().database();
+  const read = async p => (await A.ref(path + p).once("value")).val();
+  assert.equal(await read("p1/nickname"), "Ana");
+  assert.equal(await read("p2/nickname"), "Bruno el de nomb");
+
+  for (const [own, slot, otherSlot] of [[A, "p1", "p2"], [B, "p2", "p1"]]) {
+    const nick = own.ref(path + slot + "/nickname");
+    await nick.set("Nombre válido");
+    await nick.set("1234567890123456");
+    for (const bad of ["", "  ", " Ana", "Ana ", "12345678901234567", "<img>", "A>B", "A\nB", 12, { a: "b" }]) {
+      await assertFails(nick.set(bad));
+    }
+    await assertFails(own.ref(path + otherSlot + "/nickname").set("Suplantado"));
+    await assertFails(own.ref(path + otherSlot + "/reaction").set({ emote: "fire", ts: sdk.serverTimestamp() }));
+  }
+  for (const other of [C, anon]) {
+    await assertFails(other.ref(path + "p1/nickname").set("Nadie"));
+    await assertFails(other.ref(path + "p1/reaction").set({ emote: "fire", ts: sdk.serverTimestamp() }));
+  }
+
+  const reaction = A.ref(path + "p1/reaction");
+  for (const bad of [
+    { emote: "texto libre", ts: sdk.serverTimestamp() },
+    { emote: "fire" },
+    { ts: sdk.serverTimestamp() },
+    { emote: "fire", ts: 123 },
+    { emote: "fire", ts: sdk.serverTimestamp(), extra: true },
+    "fire",
+  ]) await assertFails(reaction.set(bad));
+
+  let state;
+  const off = b.net.listenRoom(code, { onRoom: room => { state = room; } });
+  await a.net.sendReaction(code, "p1", "fire");
+  await until(() => state?.players.p1.reaction?.emote === "fire");
+  await assertFails(reaction.set({ emote: "skull", ts: sdk.serverTimestamp() }));
+  await assertFails(reaction.child("emote").set("skull"));
+  await assertFails(reaction.remove());
+  await assert.rejects(a.net.sendReaction(code, "p1", "skull"));
+  await assert.rejects(a.net.sendReaction(code, "p1", "texto libre"), /no válida/);
+
+  // Each seat has its own limit.
+  await b.net.sendReaction(code, "p2", "devil");
+  await until(() => state?.players.p2.reaction?.emote === "devil");
+
+  await new Promise(resolve => setTimeout(resolve, 2100));
+  await a.net.sendReaction(code, "p1", "clap");
+  await until(() => state?.players.p1.reaction?.emote === "clap");
+  const stored = await read("p1/reaction");
+  assert.deepEqual(Object.keys(stored).sort(), ["emote", "ts"]);
+  assert.equal(stored.emote, "clap");
+  off();
+
+  // Invalid nicknames are also rejected when the seat is first created.
+  const fresh = await c.net.createRoom();
+  const b2 = db("social-new");
+  await assertFails(b2.ref("rooms/" + fresh.code + "/players/p2").set({
+    uid: "social-new", name: "Jugador 2", nickname: "X".repeat(17),
+    presence: { disconnectedAt: sdk.serverTimestamp() },
+  }));
+  await c.net.leaveRoom(fresh.code, "p1");
+  await a.net.leaveRoom(code, "p1");
 });

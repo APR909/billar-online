@@ -42,6 +42,22 @@ function player(me, other) {
       any("data.exists()", all(`${next("uid")} == auth.uid`, absent("presence/connections")))),
     uid: {},
     name: { ".validate": cleanName(64) },
+    nickname: {
+      ".write": all("auth != null", "data.parent().child('uid').val() == auth.uid", "newData.exists()"),
+      ".validate": all(cleanName(16), "!newData.val().contains('<')", "!newData.val().contains('>')"),
+    },
+    reaction: {
+      // Deleting would reset the rate limit, so only whole-room deletion removes it.
+      ".write": all("auth != null", "data.parent().child('uid').val() == auth.uid", "newData.exists()"),
+      ".validate": all(required("emote", "ts"),
+        any("!data.exists()", "now - " + old("ts") + " >= 2000")),
+      emote: {
+        ".validate": all("newData.isString()",
+          any(...["fire", "skull", "laugh", "clap", "devil"].map(e => "newData.val() == '" + e + "'"))),
+      },
+      ts: { ".validate": "newData.isNumber() && newData.val() == now" },
+      ...known,
+    },
     presence: {
       ".write": all("auth != null", "data.parent().child('uid').val() == auth.uid", "newData.exists()",
         any(was("connections"), `${old("disconnectedAt")} + 60000 > now`,

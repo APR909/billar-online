@@ -217,6 +217,14 @@ export function playLose() {
   tone(c, t, { freq: 55, endFreq: 32, duration: 1.3, volume: 0.26 });
 }
 
+export function playAlert() {
+  const c = ready("alert", 0.35);
+  if (!c) return;
+  const t = c.currentTime;
+  tone(c, t, { freq: 392, type: "triangle", duration: 0.14, volume: 0.1 });
+  tone(c, t + 0.11, { freq: 587.33, type: "triangle", duration: 0.2, volume: 0.1 });
+}
+
 export function playUi() {
   const c = ready("ui", 0.05);
   if (!c) return;
