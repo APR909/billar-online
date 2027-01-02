@@ -9,6 +9,7 @@ const { initializeTestEnvironment, assertFails } = require("@firebase/rules-unit
 const sdk = require("firebase/database");
 const { cleanRooms } = require("./cleanup");
 let social;
+let initialBalls;
 const source = name => readFileSync(join(__dirname, "..", name), "utf8");
 const rack = [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15];
 const balls = Array.from({ length: 16 }, (_, i) => ({ x: 200 + 35 * i, y: 150, potted: false }));
@@ -17,6 +18,8 @@ let env;
 
 before(async () => {
   social = await import("../js/social.js");
+  const { createRack } = await import("../js/rack.js");
+  initialBalls = createRack(rack).balls.map(({ x, y, potted }) => ({ x, y, potted }));
   env = await initializeTestEnvironment({
     projectId,
     database: {
@@ -51,7 +54,7 @@ async function client(uid, anonymous = false) {
   let attempts = 0;
   const imports = {
     "firebase-config.js": { firebaseConfig: {} },
-    "rack.js": { generateRackOrder: () => rack, createRack: () => ({ balls: structuredClone(balls) }) },
+    "rack.js": { generateRackOrder: () => rack, createRack: () => ({ balls: structuredClone(initialBalls) }) },
     "social.js": social,
     "firebase-app.js": { initializeApp: () => ({}) },
     "firebase-auth.js": {
@@ -825,7 +828,7 @@ test("turn expiry resolves once, leaves moving balls alone and coexists with dis
   assert.equal(room.game.seq, 1);
   assert.equal(room.game.turn, "p2");
   assert.equal(room.game.correction.ballInHand, true);
-  assert.deepEqual(room.game.correction.balls, balls);
+  assert.deepEqual(room.game.correction.balls, initialBalls);
   assert.deepEqual(room.game.foul, { by: "p1", reason: "Tiempo agotado", ts: 1 });
   assert.equal(room.game.gameOver, undefined);
 
@@ -835,7 +838,7 @@ test("turn expiry resolves once, leaves moving balls alone and coexists with dis
   await assert.rejects(reloaded.net.claimTurnTimeout(code, "p2", first), { code: "billar/stale-move" });
 
   const started = room.game.turnAt;
-  await b.net.sendCorrection(code, "p2", balls, "p2", { ballInHand: false });
+  await b.net.sendCorrection(code, "p2", initialBalls, "p2", { ballInHand: false });
   room = await m.read();
   assert.equal(room.game.turnAt, started);
 
@@ -961,7 +964,7 @@ test("rules restrict room settings, timer expiry, series scores and heartbeats",
   let room = await m.read();
   const expired = g => ({
     ...g, seq: g.seq + 1, turn: "p2", turnAt: sdk.serverTimestamp(),
-    correction: { balls, by: "p1", ballInHand: true, ts: g.seq + 1 },
+    correction: { balls: initialBalls, by: "p1", ballInHand: true, ts: g.seq + 1 },
     foul: { by: "p1", reason: "Tiempo agotado", ts: g.seq + 1 },
   });
   await assertFails(B.child("game").set(expired(room.game)));
@@ -974,6 +977,13 @@ test("rules restrict room settings, timer expiry, series scores and heartbeats",
   }));
   await assertFails(B.child("game").set({ ...expired(g), series: { p1: 0, p2: 1 } }));
   await assertFails(C.child("game").set(expired(g)));
+  const fabricated = structuredClone(initialBalls);
+  fabricated[0].potted = true;
+  for (const invalid of [balls, fabricated]) {
+    await assertFails(B.child("game").set({
+      ...expired(g), correction: { ...expired(g).correction, balls: invalid },
+    }));
+  }
   await B.child("game").set(expired(g));
 
   const changed = (await m.read()).game;
@@ -988,7 +998,7 @@ test("rules restrict room settings, timer expiry, series scores and heartbeats",
   }));
 
   // p2 places the cue and finishes a game; check direct series validation afterward.
-  await m.b.net.sendCorrection(m.code, "p2", balls, "p2", { ballInHand: false });
+  await m.b.net.sendCorrection(m.code, "p2", initialBalls, "p2", { ballInHand: false });
   await m.b.net.sendShot(m.code, "p2", 30, 20);
   const shooting = (await m.read()).game;
   const end = {

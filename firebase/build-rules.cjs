@@ -252,6 +252,8 @@ const timerRule = any(
 const advance = all("data.exists()", `${next("seq")} == ${old("seq")} + 1`, ...scores,
   any(play, all(was("gameOver"), endTransition)), seriesRule, timerRule);
 
+const canonicalRack = "CANONICAL_INITIAL_RACK";
+
 const rack = "12345679abcdef";
 const balls = {
   ".validate": required(...Array.from({ length: 16 }, (_, i) => String(i))),
@@ -266,7 +268,7 @@ const balls = {
       any(same("x", "y", "potted"),
         // The first turn can expire before any correction exists.
         all("!data.exists()", "!" + "data.parent().parent().exists()",
-          "newData.parent().parent().parent().child('foul/reason').val() == 'Tiempo agotado'"),
+          "newData.parent().parent().parent().child('foul/reason').val() == 'Tiempo agotado'", canonicalRack),
         "data.parent().parent().parent().child('shot').exists() && !newData.parent().parent().parent().child('shot').exists() && newData.parent().parent().child('ts').val() != data.parent().parent().child('ts').val()",
         all("$index == '15'", "data.parent().parent().child('ballInHand').val() == true",
           "newData.parent().parent().child('ballInHand').val() == false", `${next("potted")} == false`)),
@@ -354,4 +356,10 @@ const rooms = {
 };
 
 const rules = { ".read": false, ".write": false, rooms, leaderboard };
-writeFileSync(join(__dirname, "../database.rules.json"), JSON.stringify({ rules }, null, 2).replaceAll("\x7f", "\\u007f") + "\n");
+import("../js/rack.js").then(({ createRack }) => {
+  const exact = all(next("potted") + " == false", any(...createRack().balls.map((ball, i) =>
+    all("$index == '" + i + "'", next("x") + " == " + ball.x, next("y") + " == " + ball.y))));
+  const validation = balls["$index"];
+  validation[".validate"] = validation[".validate"].replace(canonicalRack, exact);
+  writeFileSync(join(__dirname, "../database.rules.json"), JSON.stringify({ rules }, null, 2).replaceAll("\x7f", "\\u007f") + "\n");
+});
