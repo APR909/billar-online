@@ -684,7 +684,7 @@ export function initOnline(ui) {
     canAct() {
       const timer = turnInfo(session);
       return session && !session.spectator && !session.pending && !status() && !session.room.shot &&
-        !session.room.gameOver && session.room.turn === session.playerId && (!timer || timer.ms > 0);
+        !session.room.gameOver && session.room.turn === session.playerId && (!timer || (timer.ms > 0 && !timer.paused));
     },
     shoot: (vx, vy) => write((code, id) => net.sendShot(code, id, vx, vy), true),
     place: positions => write(async (code, id) => {
