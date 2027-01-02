@@ -500,3 +500,255 @@ test("nicknames and reactions are owner-only, validated and rate-limited", async
   await c.net.leaveRoom(fresh.code, "p1");
   await a.net.leaveRoom(code, "p1");
 });
+
+async function inviteUI(net, { search = "", saved = null, overrides = {} } = {}) {
+  const elements = {};
+  const element = id => elements[id] ??= {
+    textContent: "", value: "", disabled: false, open: false,
+    classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } },
+    close() {},
+  };
+  const storage = new Map(saved ? [["billar-seat", JSON.stringify({ code: saved.code, playerId: saved.playerId })]] : []);
+  const state = { screen: null, snapshots: 0, emotes: [], warnings: [] };
+  const loader = {
+    ...net,
+    listenRoom(code, callbacks) {
+      return net.listenRoom(code, {
+        ...callbacks,
+        onRoom(room) { callbacks.onRoom(room); state.snapshots++; },
+      });
+    },
+    ...overrides,
+  };
+  const wrap = {
+    querySelectorAll: () => [],
+    append(node) { state.emotes.push({ slot: node.dataset.slot, text: node.textContent }); },
+  };
+  const location = { href: "http://localhost/billar-online/" + search, search };
+  const context = vm.createContext({
+    document: { getElementById: element, querySelector: () => wrap, createElement: () => ({ dataset: {}, append() {}, remove() {} }) },
+    sessionStorage: {
+      getItem: key => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, value),
+      removeItem: key => storage.delete(key),
+    },
+    location, URL,
+    history: { replaceState() {} },
+    loadNetwork: () => Promise.resolve(loader),
+    setTimeout,
+    clearTimeout,
+    console: { ...console, warn: (...args) => state.warnings.push(args), error: (...args) => state.warnings.push(args) },
+  });
+  const mod = new vm.SourceTextModule(
+    source("js/online.js").replaceAll('import("./network.js")', "loadNetwork()"),
+    { context },
+  );
+  await mod.link(async path => {
+    const exports = path.endsWith("social.js") ? social :
+      { opponent: slot => slot === "p1" ? "p2" : "p1" };
+    return new vm.SyntheticModule(Object.keys(exports), function () {
+      Object.entries(exports).forEach(([key, value]) => this.setExport(key, value));
+    }, { context });
+  });
+  await mod.evaluate();
+  const online = mod.namespace.initOnline({
+    screen(id) { state.screen = id; },
+    leaveGame() {},
+    start() { state.screen = "gameStage"; },
+    sync() {}, strike() {}, updateStatus() {}, connectionChanged() {},
+    atTitle() { return state.screen === null; },
+  });
+  return { online, state, element, storage };
+}
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(r => { resolve = r; });
+  return { promise, resolve };
+}
+
+test("cancelling a late invite join preserves the host room and releases only the visitor seat", async () => {
+  const host = await client("cancel-host");
+  const visitor = await client("cancel-visitor");
+  const other = await client("cancel-other");
+  const seat = await host.net.createRoom();
+  const { code } = seat;
+  const admin = cb => env.withSecurityRulesDisabled(ctx => cb(ctx.database()));
+  let room;
+  const read = async () => {
+    await admin(async db => { room = (await db.ref("rooms/" + code).once("value")).val(); });
+    return room;
+  };
+  const started = deferred(), proceed = deferred(), cleaned = deferred();
+  const ui = await inviteUI(visitor.net, {
+    search: "?sala=" + code,
+    overrides: {
+      async joinRoom(...args) {
+        started.resolve();
+        await proceed.promise;
+        return visitor.net.joinRoom(...args);
+      },
+      async cancelEntry(...args) {
+        try { return await visitor.net.cancelEntry(...args); }
+        finally { cleaned.resolve(); }
+      },
+      async leaveRoom(...args) {
+        try { return await visitor.net.leaveRoom(...args); }
+        finally { cleaned.resolve(); }
+      },
+    },
+  });
+  await started.promise;
+  ui.element("btnBackToModeSelect").onclick();
+  proceed.resolve();
+  await cleaned.promise;
+
+  const after = await read();
+  assert.ok(after, "the host room must still exist");
+  assert.equal(after.players.p1.uid, "cancel-host");
+  assert.ok(after.players.p1.presence.connections);
+  assert.equal(after.players.p2, undefined);
+  assert.equal(ui.state.screen, "modeSelect");
+  assert.equal(ui.storage.has("billar-seat"), false);
+
+  // Another visitor can take the released seat.
+  const otherSeat = await other.net.joinRoom(code);
+  const p2 = uid => env.authenticatedContext(uid).database().ref("rooms/" + code + "/players/p2");
+  await assertFails(p2("cancel-visitor").remove());
+  await assertFails(p2("cancel-host").remove());
+
+  // Once the game has started, a cancelled rejoin keeps the existing seat and only disconnects.
+  await until(async () => (await read())?.players.p2?.presence.connections);
+  await host.net.sendShot(code, "p1", 50, 20);
+  await assertFails(p2("cancel-other").remove());
+  for (const [who, current] of [[host, seat], [other, otherSeat]]) {
+    const reached = deferred(), resume = deferred(), done = deferred();
+    const rejoin = await inviteUI(who.net, {
+      search: "?sala=" + code, saved: current,
+      overrides: {
+        async rejoinRoom(...args) {
+          const result = await who.net.rejoinRoom(...args);
+          reached.resolve();
+          await resume.promise;
+          return result;
+        },
+        async cancelEntry(...args) {
+          try { return await who.net.cancelEntry(...args); }
+          finally { done.resolve(); }
+        },
+        async leaveRoom(...args) {
+          try { return await who.net.leaveRoom(...args); }
+          finally { done.resolve(); }
+        },
+      },
+    });
+    await reached.promise;
+    rejoin.element("btnBackToModeSelect").onclick();
+    resume.resolve();
+    await done.promise;
+    const remaining = await read();
+    assert.ok(remaining);
+    assert.equal(remaining.players.p1.uid, "cancel-host");
+    assert.equal(remaining.players.p2.uid, "cancel-other");
+    assert.equal(remaining.players[current.playerId].presence.connections, undefined);
+  }
+
+  // A fresh join cancelled after the host's first shot falls back to disconnecting.
+  await admin(db => db.ref("rooms/" + code + "/players/p2").remove());
+  const late = await visitor.net.joinRoom(code);
+  await visitor.net.cancelEntry(code, late.playerId, true);
+  const final = await read();
+  assert.equal(final.players.p2.uid, "cancel-visitor");
+  assert.equal(final.players.p2.presence.connections, undefined);
+  await visitor.net.leaveRoom(code, "p2");
+});
+
+test("invite links restore this tab's existing match", async () => {
+  const host = await client("restore-host");
+  const guest = await client("restore-guest");
+  const second = await client("restore-other");
+  const seat = await host.net.createRoom();
+  const guestSeat = await guest.net.joinRoom(seat.code);
+  const other = await second.net.createRoom();
+
+  for (const search of ["?sala=" + other.code, "?sala=invalid"]) {
+    const ui = await inviteUI(guest.net, {
+      search, saved: guestSeat,
+      overrides: { leaveRoom: async () => {} },
+    });
+    await until(() => ui.state.screen === "gameStage");
+    assert.equal(JSON.parse(ui.storage.get("billar-seat")).code, seat.code);
+    ui.online.leave();
+  }
+  let untouched;
+  await env.withSecurityRulesDisabled(async ctx => {
+    untouched = (await ctx.database().ref("rooms/" + other.code).once("value")).val();
+  });
+  assert.equal(untouched.players.p2, undefined);
+
+  await host.net.leaveRoom(seat.code, "p1");
+  // The saved match is gone, so the new invitation is followed.
+  const ui = await inviteUI(guest.net, { search: "?sala=" + other.code, saved: guestSeat });
+  await until(() => ui.storage.get("billar-seat") && JSON.parse(ui.storage.get("billar-seat")).code === other.code);
+  ui.online.leave();
+});
+
+test("own reactions appear once after commit and cooldown starts then", async () => {
+  const host = await client("react-host");
+  const guest = await client("react-guest");
+  const seat = await host.net.createRoom();
+  const guestSeat = await guest.net.joinRoom(seat.code);
+  const commits = [];
+  let mode = "delay";
+  const ui = await inviteUI(host.net, {
+    search: "?sala=" + seat.code, saved: seat,
+    overrides: {
+      async sendReaction(...args) {
+        const pending = host.net.sendReaction(...args);
+        pending.catch(() => {});
+        if (mode === "delay") {
+          await pending;
+          const gate = deferred();
+          commits.push(gate);
+          await gate.promise;
+          return;
+        }
+        await pending;
+      },
+    },
+  });
+  await until(() => ui.state.screen === "gameStage" && ui.state.snapshots > 0);
+
+  const sending = ui.element("emote-fire").onclick();
+  await until(() => commits.length === 1);
+  assert.deepEqual(ui.state.emotes, []);
+  await ui.element("emote-skull").onclick();
+  assert.equal(ui.element("emote-skull").disabled, true);
+  commits[0].resolve();
+  await sending;
+  assert.deepEqual(ui.state.emotes, [{ slot: "p1", text: "🔥" }]);
+
+  // Real time would exceed the click-based cooldown, but the commit-based one remains.
+  await ui.element("emote-skull").onclick();
+  assert.equal(ui.state.emotes.length, 1);
+
+  const opponent = await inviteUI(guest.net, { search: "?sala=" + seat.code, saved: guestSeat });
+  await until(() => opponent.state.screen === "gameStage" && opponent.state.snapshots > 0);
+
+  await new Promise(resolve => setTimeout(resolve, 2100));
+  mode = "normal";
+  await ui.element("emote-clap").onclick();
+  await until(() => opponent.state.emotes.length === 1);
+  assert.deepEqual(ui.state.emotes.map(e => e.text), ["🔥", "👏"]);
+  assert.deepEqual(opponent.state.emotes, [{ slot: "p1", text: "👏" }]);
+
+  // A server rejection must not replay the previous reaction.
+  await new Promise(resolve => setTimeout(resolve, 2100));
+  await host.net.sendReaction(seat.code, "p1", "devil");
+  await ui.element("emote-skull").onclick();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(ui.element("reactionStatus").textContent, "No se pudo enviar la reacción.");
+  assert.deepEqual(ui.state.emotes.map(e => e.text), ["🔥", "👏"]);
+
+  ui.online.leave();
+});

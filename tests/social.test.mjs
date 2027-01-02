@@ -23,5 +23,7 @@ test("player names are sanitized and limited to 16 characters", () => {
   assert.equal(sanitizeName("12345678901234567890"), "1234567890123456");
   assert.equal(sanitizeName("123456789012345🔥"), "123456789012345");
   assert.equal(sanitizeName("   "), "");
+  assert.equal(sanitizeName("   1234567890123456   "), "1234567890123456");
+  assert.equal(sanitizeName("<>  Ana  "), "Ana");
   assert.equal(sanitizeName(null), "");
 });

@@ -9,17 +9,21 @@ export const EMOTES = Object.freeze([
 ]);
 export const REACTION_MS = 2000;
 
+function removeControls(raw) {
+  return String(raw ?? "").normalize("NFC")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff<>]/gu, "");
+}
+
 export function filterName(raw) {
-  let name = String(raw ?? "").normalize("NFC")
-    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff<>]/gu, "")
-    .slice(0, 16);
+  let name = removeControls(raw).slice(0, 16);
   const last = name.charCodeAt(name.length - 1);
   if (last >= 0xd800 && last <= 0xdbff) name = name.slice(0, -1);
   return name;
 }
 
 export function sanitizeName(raw) {
-  return filterName(String(raw ?? "").replace(/\s+/g, " ")).replace(/\s+/g, " ").trim();
+  const text = removeControls(String(raw ?? "").replace(/\s+/g, " ")).replace(/\s+/g, " ").trim();
+  return filterName(text).trim();
 }
 
 export function inviteLink(code) {
