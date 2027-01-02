@@ -3,7 +3,7 @@ import { startTableEffects, flarePocket, initEffectsToggle, startSoulPool, spark
 import { STEP_SECONDS } from "./physics.js";
 import { Game, validPlacement, cpuShot, opponent, targetGroup } from "./game.js";
 import { createInput, drawAim, MAX_SHOT_SPEED } from "./input.js";
-import { playStrike, playBallHit, playCushionHit, playPot, playFoul, playTurn, playWin, playLose, playUi, setCharge, initSfxToggle, startMusic, toggleMusic, isMusicMuted } from "./sound.js";
+import { playStrike, playBallHit, playCushionHit, playPot, playFoul, playTurn, playWin, playLose, playUi, playAlert, setCharge, initSfxToggle, startMusic, toggleMusic, isMusicMuted } from "./sound.js";
 import { initLeaderboard, completeSolo, formatTime } from "./leaderboard.js";
 import { initOnline } from "./online.js";
 
@@ -55,6 +55,7 @@ function newGame(mode, order) {
   el("statusFace").dataset.state = "idle";
   show("localActions", mode !== "online");
   show("leaveRoomBtn", mode === "online");
+  show("reactions", mode === "online");
   show("completionOverlay", false);
   show("onlineEndOverlay", false);
   screen("gameStage");
@@ -97,6 +98,10 @@ function updateStatus() {
     mode === "duel" ? player(turn) : myTurn ? "Tu turno" : `Turno de ${player(turn)}`;
   el("groupLine").textContent = solo ? "" : group ? (mode === "duel" ? "" : "Tú: ") + groupNames[group] : "Mesa abierta";
   el("scoreLine").textContent = remote ? online.score() : "";
+  if (remote && !gameOver && online.nickname(turn)) {
+    el("turnIndicator").textContent = online.nickname(turn) + (myTurn ? " · tu turno" : " · su turno");
+  }
+  if (remote && group) el("groupLine").textContent = (online.nickname(me) || "Tú") + ": " + groupNames[group];
   const connection = remote && online.status();
   const touch = !el("touchControls").classList.contains("hidden");
   const hint = el("gameHint");
@@ -209,6 +214,13 @@ function complete() {
     completeSolo(finishedAt - startedAt, online.profile()?.name);
   } else {
     el("onlineEndTitle").textContent = mode === "duel" ? `¡Gana ${player(winner)}!` : won ? "¡Has ganado!" : "Has perdido";
+    const named = mode === "online" && online.nickname(winner);
+    if (named) el("onlineEndTitle").textContent = "¡Gana " + named + "!";
+    const players = mode === "online" && (online.nickname("p1") || online.nickname("p2"));
+    const me = mode === "online" ? online.seat() : null;
+    el("onlineEndPlayers").textContent = players ?
+      (online.nickname(me) || "Tú") + " vs " + (online.nickname(opponent(me)) || "Rival") : "";
+    show("onlineEndPlayers", Boolean(players));
     el("onlineEndReason").textContent = reason || "Bola 8";
     el("rematchBtn").disabled = false;
     el("rematchStatus").textContent = "";
@@ -351,7 +363,7 @@ el("rematchBtn").onclick = () => game.mode === "online" ? online.rematch() : new
 el("btnOnlineEndClose").onclick = () => game.mode === "online" ? online.leave() : leaveGame();
 
 const online = initOnline({
-  screen, leaveGame, strike, updateStatus,
+  screen, leaveGame, strike, updateStatus, alert: playAlert,
   atTitle: () => currentScreen === "titleScreen",
   start: order => newGame("online", order),
   sync(room) {

@@ -102,6 +102,9 @@
     </button>
     <p class="google-hint">Opcional — así tu rival ve tu nombre en vez de "Jugador 2"</p>
 
+    <label class="player-name-label" for="playerNameInput">Tu nombre (opcional)</label>
+    <input id="playerNameInput" class="completion-input" maxlength="16" placeholder="Tu nombre" autocomplete="nickname" spellcheck="false">
+
     <button id="btnCreateRoom" class="btn-wide btn-wide-primary">Crear sala nueva</button>
 
     <div class="overlay-divider"><span>o únete a una</span></div>
@@ -122,6 +125,11 @@
     <p class="eyebrow mono">// esperando</p>
     <h1>Comparte este código</h1>
     <p id="roomCodeBig" class="room-code-big"></p>
+    <div class="invite-actions">
+      <button id="btnCopyInvite" class="btn-wide btn-wide-primary" type="button">Copiar enlace</button>
+      <button id="btnShareInvite" class="btn-wide hidden" type="button">Compartir</button>
+    </div>
+    <p id="inviteStatus" class="invite-status" role="status"></p>
     <p id="waitingStatus" class="lobby-status" role="status">Esperando a que se una el otro jugador…</p>
     <button id="btnCancelWaiting" class="btn-text">← cancelar</button>
   </div>
@@ -175,6 +183,17 @@
       <button id="resetBtn" class="btn-wide">Reiniciar mesa</button>
       <button id="menuBtn" class="btn-wide">Menú</button>
     </div>
+    <div id="reactions" class="reactions hidden">
+      <p class="hud-label mono">Reacciones</p>
+      <div class="reaction-buttons">
+        <button id="emote-fire" type="button" aria-label="Fuego" title="Fuego">🔥</button>
+        <button id="emote-skull" type="button" aria-label="Calavera" title="Calavera">💀</button>
+        <button id="emote-laugh" type="button" aria-label="Risa" title="Risa">😂</button>
+        <button id="emote-clap" type="button" aria-label="Aplausos" title="Aplausos">👏</button>
+        <button id="emote-devil" type="button" aria-label="Demonio" title="Demonio">😈</button>
+      </div>
+      <p id="reactionStatus" class="reaction-status" role="status"></p>
+    </div>
     <button id="leaveRoomBtn" class="btn-wide hidden">Salir de la sala</button>
   </aside>
 
@@ -212,6 +231,7 @@
   <div class="overlay-card">
     <p class="eyebrow mono">// fin de la partida</p>
     <h1 id="onlineEndTitle"></h1>
+    <p id="onlineEndPlayers" class="hidden"></p>
     <p id="onlineEndReason"></p>
     <p id="rematchStatus" role="status"></p>
     <div class="overlay-actions">

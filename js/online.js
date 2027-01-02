@@ -1,4 +1,5 @@
 import { opponent } from "./game.js";
+import { NAME_KEY, EMOTES, REACTION_MS, filterName, sanitizeName, inviteLink, parseInvite } from "./social.js";
 
 const SEAT_KEY = "billar-seat";
 const el = id => document.getElementById(id);
@@ -64,11 +65,23 @@ export function initOnline(ui) {
     if (profile.photo) el("googleAvatar").src = profile.photo;
   }
 
+  const baseTitle = document.title;
+  let alertTitle = false;
+  function restoreTitle() {
+    if (alertTitle) {
+      document.title = baseTitle;
+      alertTitle = false;
+    }
+  }
+
   function detach() {
     const active = session;
     session = null;
     active?.releaseTab?.();
     active?.stop?.();
+    clearTimeout(active?.reactionTimer);
+    restoreTitle();
+    document.querySelector?.(".table-wrap")?.querySelectorAll(".floating-emote").forEach(n => n.remove());
     if (el("confirmDialog").open) el("confirmDialog").close("cancel");
     ui.leaveGame();
     return active;
@@ -132,6 +145,25 @@ export function initOnline(ui) {
     }
     const last = active.room;
     active.room = room;
+    if (last) {
+      const previousRival = last.players?.[opponent(active.playerId)];
+      const currentRival = rival(active);
+      const rivalArrived = currentRival?.online && !previousRival?.online;
+      // The initial join is announced by "Rival conectado"; later rounds announce the turn.
+      const started = last.status === "playing" && last.round !== room.round;
+      const myTurnNow = room.status === "playing" && !room.gameOver && room.turn === active.playerId &&
+        (started || (last.status === "playing" && last.turn !== room.turn));
+      if (document.hidden && !active.spectator && (rivalArrived || myTurnNow)) {
+        document.title = (rivalArrived ? "Rival conectado" : "¡Te toca!") + " · " + baseTitle;
+        alertTitle = true;
+        ui.alert?.();
+      }
+      for (const slot of ["p1", "p2"]) {
+        const reaction = room.players?.[slot]?.reaction;
+        const previous = last.players?.[slot]?.reaction;
+        if (reaction && reaction.ts !== previous?.ts) floatEmote(slot, reaction.emote);
+      }
+    }
     if (room.status === "waiting") {
       el("roomCodeBig").textContent = active.code;
       ui.screen("mpWaiting");
@@ -158,9 +190,31 @@ export function initOnline(ui) {
     ui.updateStatus();
   }
 
+  function floatEmote(slot, emote) {
+    const item = EMOTES.find(e => e.id === emote);
+    const wrap = document.querySelector?.(".table-wrap");
+    if (!item || !wrap) return;
+    const node = document.createElement("div");
+    node.className = "floating-emote";
+    node.dataset.slot = slot;
+    node.textContent = item.emoji;
+    const label = session?.room?.players?.[slot]?.nickname;
+    if (label) {
+      const caption = document.createElement("span");
+      caption.textContent = label;
+      node.append(caption);
+    }
+    wrap.querySelectorAll('.floating-emote[data-slot="' + slot + '"]').forEach(n => n.remove());
+    wrap.append(node);
+    setTimeout(() => node.remove(), 2000);
+  }
+
   function attach({ code, playerId }) {
     saveSeat({ code, playerId });
     el("roomCodeBig").textContent = code;
+    el("inviteStatus").textContent = "";
+    el("reactionStatus").textContent = "";
+    setReactionButtons(false);
     el("waitingStatus").textContent = "Conectando a la sala…";
     ui.screen("mpWaiting");
     const active = { code, playerId, connected: true, pending: 0, spectator: false };
@@ -185,9 +239,25 @@ export function initOnline(ui) {
     });
   }
 
+  const nameInput = el("playerNameInput");
+  try { nameInput.value = sanitizeName(globalThis.localStorage?.getItem(NAME_KEY)); } catch {}
+  function rememberName(final = false) {
+    const filtered = filterName(nameInput.value);
+    const clean = final ? sanitizeName(filtered) : filtered;
+    if (nameInput.value !== clean) nameInput.value = clean;
+    const saved = sanitizeName(clean);
+    try {
+      if (saved) globalThis.localStorage.setItem(NAME_KEY, saved);
+      else globalThis.localStorage.removeItem(NAME_KEY);
+    } catch { /* Local storage may be disabled. */ }
+    return saved;
+  }
+  nameInput.oninput = () => rememberName(false);
+
   async function enter(create) {
     const id = ++attempt;
     const code = el("joinCodeInput").value.trim().toUpperCase();
+    const nickname = rememberName(true);
     lobby.textContent = create ? "Creando sala…" : "Uniéndose…";
     lobby.classList.remove("error");
     busy(true);
@@ -196,8 +266,8 @@ export function initOnline(ui) {
       if (id !== attempt) return;
       let saved;
       try { saved = JSON.parse(sessionStorage.getItem(SEAT_KEY)); } catch {}
-      const seat = create ? await net.createRoom() : saved?.code === code ?
-        await net.rejoinRoom(code, saved.playerId) : await net.joinRoom(code);
+      const seat = create ? await net.createRoom(nickname) : saved?.code === code ?
+        await net.rejoinRoom(code, saved.playerId) : await net.joinRoom(code, nickname);
       if (id !== attempt) {
         await net.leaveRoom(seat.code, seat.playerId);
         return;
@@ -277,6 +347,71 @@ export function initOnline(ui) {
   };
   el("btnCreateRoom").onclick = () => enter(true);
   el("btnJoinRoom").onclick = () => enter(false);
+
+  el("btnCopyInvite").onclick = async () => {
+    if (!session) return;
+    const link = inviteLink(session.code);
+    try {
+      if (globalThis.navigator?.clipboard?.writeText) await navigator.clipboard.writeText(link);
+      else {
+        const area = document.createElement("textarea");
+        area.value = link;
+        area.setAttribute("readonly", "");
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.append(area);
+        area.select();
+        const copied = document.execCommand("copy");
+        area.remove();
+        if (!copied) throw new Error("copy failed");
+      }
+      el("inviteStatus").textContent = "Enlace copiado.";
+    } catch {
+      el("inviteStatus").textContent = "No se pudo copiar. Copia este enlace: " + link;
+    }
+  };
+  const canShare = typeof globalThis.navigator?.share === "function";
+  el("btnShareInvite").classList.toggle("hidden", !canShare);
+  el("btnShareInvite").onclick = async () => {
+    if (!session || !canShare) return;
+    try {
+      await navigator.share({ title: "Infernal 8 Ball", text: "Únete a mi partida de billar", url: inviteLink(session.code) });
+    } catch (error) {
+      if (error?.name !== "AbortError") el("inviteStatus").textContent = "No se pudo compartir. Usa «Copiar enlace».";
+    }
+  };
+
+  function setReactionButtons(disabled) {
+    for (const item of EMOTES) el("emote-" + item.id).disabled = disabled;
+  }
+  for (const item of EMOTES) {
+    el("emote-" + item.id).onclick = async () => {
+      const active = session;
+      if (!active || active.spectator || active.room?.status !== "playing") return;
+      const now = Date.now();
+      if (active.lastReaction && now - active.lastReaction < REACTION_MS) return;
+      active.lastReaction = now;
+      el("reactionStatus").textContent = "";
+      setReactionButtons(true);
+      clearTimeout(active.reactionTimer);
+      active.reactionTimer = setTimeout(() => {
+        if (session === active) setReactionButtons(false);
+      }, REACTION_MS);
+      try {
+        await net.sendReaction(active.code, active.playerId, item.id);
+      } catch (error) {
+        console.warn(error);
+        if (session === active) el("reactionStatus").textContent = "No se pudo enviar la reacción.";
+      }
+    };
+  }
+
+  if (typeof window !== "undefined") {
+    window.addEventListener("focus", restoreTitle);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) restoreTitle();
+    });
+  }
   el("joinCodeInput").onkeydown = event => {
     if (event.key === "Enter") el("btnJoinRoom").click();
   };
@@ -296,16 +431,41 @@ export function initOnline(ui) {
     }
   }
 
-  restore();
+  const invite = typeof location !== "undefined" ? parseInvite(location.search) : null;
+  async function openInvite() {
+    ui.screen("mpLobby");
+    try {
+      if (!invite.valid) {
+        lobby.classList.add("error");
+        lobby.textContent = "El enlace de invitación no tiene un código de sala válido.";
+      } else {
+        el("joinCodeInput").value = invite.code;
+        // joinRoom signs in anonymously when there is no existing session.
+        await enter(false);
+      }
+      if (!session && net) showProfile();
+    } finally {
+      const url = new URL(location.href);
+      url.searchParams.delete("sala");
+      history.replaceState(history.state, "", url.pathname + url.search + url.hash);
+    }
+  }
+  if (invite) openInvite();
+  else restore();
+
+  function nickname(slot) {
+    return session?.room?.players?.[slot]?.nickname || "";
+  }
   return {
-    leave, status,
+    leave, status, nickname,
     profile: () => net?.getProfile(),
-    name: slot => session.room.players[slot]?.name || "Rival",
+    name: slot => nickname(slot) || session.room.players[slot]?.name || "Rival",
     code: () => session.code,
     seat: () => session.playerId,
     score() {
       const scores = session.room.scores;
-      return `Tú ${scores?.[session.playerId] || 0} · Rival ${scores?.[opponent(session.playerId)] || 0}`;
+      const me = session.playerId, other = opponent(me);
+      return (nickname(me) || "Tú") + " " + (scores?.[me] || 0) + " · " + (nickname(other) || "Rival") + " " + (scores?.[other] || 0);
     },
     canAct() {
       return session && !session.spectator && !session.pending && !status() && !session.room.shot &&

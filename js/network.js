@@ -1,5 +1,6 @@
 import { firebaseConfig } from "./firebase-config.js";
 import { generateRackOrder } from "./rack.js";
+import { sanitizeName, EMOTES } from "./social.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-app.js";
 import {
   getAuth, signInAnonymously, GoogleAuthProvider, signInWithPopup,
@@ -52,9 +53,10 @@ function roomRef(code) {
   return ref(db, `rooms/${normalizeCode(code)}`);
 }
 
-function player(uid, slot) {
+function player(uid, slot, nickname) {
   const name = getProfile()?.name?.trim().slice(0, 64) || `Jugador ${slot.slice(1)}`;
-  return { uid, name, presence: { disconnectedAt: serverTimestamp() } };
+  const clean = sanitizeName(nickname);
+  return { uid, name, ...(clean ? { nickname: clean } : {}), presence: { disconnectedAt: serverTimestamp() } };
 }
 
 // A compact permutation is straightforward to validate in RTDB rules.
@@ -71,8 +73,10 @@ function decodeRack(game) {
 
 function roomView({ game, players }) {
   const seats = {};
-  for (const [slot, { uid, name, presence }] of Object.entries(players)) {
+  for (const [slot, { uid, name, nickname, reaction, presence }] of Object.entries(players)) {
     seats[slot] = { uid, name, online: !!presence.connections };
+    if (nickname) seats[slot].nickname = nickname;
+    if (reaction) seats[slot].reaction = reaction;
     if (!presence.connections) seats[slot].disconnectedAt = presence.disconnectedAt;
   }
   return {
@@ -186,9 +190,9 @@ async function sweepAbandoned(except) {
   try { localStorage.setItem(ROOM_HISTORY, JSON.stringify(keep.slice(0, 8))); } catch {}
 }
 
-export async function createRoom() {
+export async function createRoom(nickname = "") {
   const uid = await ensureSignedIn();
-  const p1 = player(uid, "p1");
+  const p1 = player(uid, "p1", nickname);
   const game = freshGame(1, 0, { p1: 0, p2: 0 });
   for (let attempt = 0; ; attempt++) {
     const code = Array.from(crypto.getRandomValues(new Uint8Array(5)), n => alphabet[n % 32]).join("");
@@ -212,16 +216,30 @@ async function readRoom(code) {
   return room;
 }
 
-export async function joinRoom(raw) {
+export async function joinRoom(raw, nickname = "") {
   const code = normalizeCode(raw);
   const uid = await ensureSignedIn();
-  const p2 = player(uid, "p2");
+  const p2 = player(uid, "p2", nickname);
   // The conditional seat insert *is* the lock/status; no read/write gap.
   try {
     await set(child(roomRef(code), "players/p2"), p2);
   } catch (error) {
     if (error.code !== "PERMISSION_DENIED") throw error;
-    throw new Error("Sala no disponible: no existe, está llena o ya juegas en ella.");
+    let room;
+    try {
+      room = (await get(roomRef(code))).val();
+    } catch (readError) {
+      // Only members can read an existing room.
+      if (readError.code === "PERMISSION_DENIED" || /permission.?denied/i.test(readError.message || "")) {
+        throw new Error("La sala está llena.");
+      }
+      throw readError;
+    }
+    if (!room?.game) throw new Error("Esa sala no existe o ha caducado.");
+    if (Object.values(room.players || {}).some(p => p.uid === uid)) {
+      throw new Error("Ya estás en esta sala. Vuelve a la pestaña donde la abriste.");
+    }
+    throw new Error("La sala está llena.");
   }
   const { game } = await readRoom(code);
   await startPresence(code, "p2", uid);
@@ -299,6 +317,13 @@ async function changeGame(code, slot, change, vote = false) {
     if (result.snapshot?.val()) error.code = "billar/stale-move";
     throw error;
   }
+}
+
+export function sendReaction(code, playerId, emote) {
+  checkSlot(playerId);
+  if (!EMOTES.some(e => e.id === emote)) return Promise.reject(new Error("Reacción no válida."));
+  if (!auth.currentUser) return Promise.reject(new Error("Vuelve a entrar en la sala."));
+  return set(child(roomRef(code), "players/" + playerId + "/reaction"), { emote, ts: serverTimestamp() });
 }
 
 export function sendShot(code, playerId, vx, vy) {
