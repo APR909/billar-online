@@ -9,6 +9,7 @@ const { initializeTestEnvironment, assertFails } = require("@firebase/rules-unit
 const sdk = require("firebase/database");
 const { cleanRooms } = require("./cleanup");
 let social;
+let initialBalls;
 const source = name => readFileSync(join(__dirname, "..", name), "utf8");
 const rack = [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15];
 const balls = Array.from({ length: 16 }, (_, i) => ({ x: 200 + 35 * i, y: 150, potted: false }));
@@ -17,6 +18,8 @@ let env;
 
 before(async () => {
   social = await import("../js/social.js");
+  const { createRack } = await import("../js/rack.js");
+  initialBalls = createRack(rack).balls.map(({ x, y, potted }) => ({ x, y, potted }));
   env = await initializeTestEnvironment({
     projectId,
     database: {
@@ -27,7 +30,21 @@ before(async () => {
   });
   await env.clearDatabase();
 });
-after(async () => env?.cleanup());
+const uiTimers = new Set();
+function uiTimeout(fn, ms) {
+  const timer = setTimeout(() => { uiTimers.delete(timer); fn(); }, ms);
+  uiTimers.add(timer);
+  return timer;
+}
+function clearUiTimeout(timer) {
+  uiTimers.delete(timer);
+  clearTimeout(timer);
+}
+after(async () => {
+  for (const timer of uiTimers) clearTimeout(timer);
+  uiTimers.clear();
+  await env?.cleanup();
+});
 
 // Link the unmodified browser module to real emulator-only SDK clients.
 async function client(uid, anonymous = false) {
@@ -37,7 +54,7 @@ async function client(uid, anonymous = false) {
   let attempts = 0;
   const imports = {
     "firebase-config.js": { firebaseConfig: {} },
-    "rack.js": { generateRackOrder: () => rack },
+    "rack.js": { generateRackOrder: () => rack, createRack: () => ({ balls: structuredClone(initialBalls) }) },
     "social.js": social,
     "firebase-app.js": { initializeApp: () => ({}) },
     "firebase-auth.js": {
@@ -259,7 +276,7 @@ async function onlineUI(net, seat) {
       removeItem: key => storage.delete(key),
     },
     loadNetwork: () => Promise.resolve(loader),
-    setTimeout, clearTimeout,
+    setTimeout: uiTimeout, clearTimeout: clearUiTimeout,
     console: { ...console, warn: (...args) => state.warnings.push(args), error: (...args) => state.warnings.push(args) },
   });
   const mod = new vm.SourceTextModule(
@@ -381,6 +398,13 @@ test("finished games clear disconnect status and allow a rematch vote", async ()
   assert.equal(ui.element("rematchBtn").disabled, true);
 
   b.db.goOnline();
+  await until(async () => {
+    let online;
+    await env.withSecurityRulesDisabled(async ctx => {
+      online = (await ctx.database().ref("rooms/" + code + "/players/p2/presence/connections").once("value")).exists();
+    });
+    return online;
+  });
   await b.net.requestRematch(code, "p2");
   await until(() => ui.state.room?.round === 2);
   assert.equal(ui.online.status(), "");
@@ -535,8 +559,8 @@ async function inviteUI(net, { search = "", saved = null, overrides = {} } = {})
     location, URL,
     history: { replaceState() {} },
     loadNetwork: () => Promise.resolve(loader),
-    setTimeout,
-    clearTimeout,
+    setTimeout: uiTimeout,
+    clearTimeout: clearUiTimeout,
     console: { ...console, warn: (...args) => state.warnings.push(args), error: (...args) => state.warnings.push(args) },
   });
   const mod = new vm.SourceTextModule(
@@ -751,4 +775,305 @@ test("own reactions appear once after commit and cooldown starts then", async ()
   assert.deepEqual(ui.state.emotes.map(e => e.text), ["🔥", "👏"]);
 
   ui.online.leave();
+});
+
+async function match(name, options = {}) {
+  const a = await client(name + "-a");
+  const b = await client(name + "-b");
+  const seat = await a.net.createRoom("", options);
+  const { code } = seat;
+  const guest = await b.net.joinRoom(code);
+  const path = "rooms/" + code;
+  const admin = cb => env.withSecurityRulesDisabled(ctx => cb(ctx.database()));
+  const read = async () => {
+    let value;
+    await admin(async db => { value = (await db.ref(path).once("value")).val(); });
+    return value;
+  };
+  const setAdmin = (childPath, value) => admin(db => db.ref(path + "/" + childPath).set(value));
+  const raw = uid => env.authenticatedContext(uid).database().ref(path);
+  const clients = { p1: a, p2: b };
+  const win = async slot => {
+    await clients[slot].net.sendShot(code, slot, 30, 20);
+    await clients[slot].net.sendCorrection(code, slot, balls, slot, {
+      gameOver: { winner: slot, reason: "Bola 8 legal" },
+    });
+  };
+  await until(async () => {
+    const r = await read();
+    return r.players.p1.presence.connections && r.players.p2.presence.connections;
+  });
+  return { a, b, code, seat, guest, path, read, setAdmin, raw, clients, win };
+}
+
+test("turn expiry resolves once, leaves moving balls alone and coexists with disconnect forfeits", async () => {
+  const m = await match("timer", { turnSeconds: 30 });
+  const { a, b, code } = m;
+  let room = await m.read();
+  const expected = () => ({ round: room.game.round, seq: room.game.seq });
+  const early = await a.net.claimTurnTimeout(code, "p1", expected()).catch(e => e);
+  assert.ok(early instanceof Error);
+  assert.equal((await m.read()).game.seq, 0);
+
+  await m.setAdmin("players/p2/joinedAt", Date.now() - 31000);
+  room = await m.read();
+  const first = expected();
+  const results = await Promise.allSettled([
+    a.net.claimTurnTimeout(code, "p1", first),
+    b.net.claimTurnTimeout(code, "p2", first),
+  ]);
+  if (results.every(r => r.status === "rejected")) throw results[0].reason;
+  assert.equal(results.filter(r => r.status === "fulfilled").length, 1);
+  room = await m.read();
+  assert.equal(room.game.seq, 1);
+  assert.equal(room.game.turn, "p2");
+  assert.equal(room.game.correction.ballInHand, true);
+  assert.deepEqual(room.game.correction.balls, initialBalls);
+  assert.deepEqual(room.game.foul, { by: "p1", reason: "Tiempo agotado", ts: 1 });
+  assert.equal(room.game.gameOver, undefined);
+
+  // A reconnect cannot replay the same expiry.
+  const reloaded = await client("timer-b");
+  await reloaded.net.rejoinRoom(code, "p2");
+  await assert.rejects(reloaded.net.claimTurnTimeout(code, "p2", first), { code: "billar/stale-move" });
+
+  const started = room.game.turnAt;
+  await b.net.sendCorrection(code, "p2", initialBalls, "p2", { ballInHand: false });
+  room = await m.read();
+  assert.equal(room.game.turnAt, started);
+
+  await b.net.sendShot(code, "p2", 30, 20);
+  await m.setAdmin("game/turnAt", Date.now() - 31000);
+  room = await m.read();
+  await assert.rejects(a.net.claimTurnTimeout(code, "p1", expected()));
+  assert.deepEqual((await m.read()).game.shot, { by: "p2", vx: 30, vy: 20, ts: 3 });
+  await b.net.sendCorrection(code, "p2", balls, "p2", { ballInHand: false });
+  room = await m.read();
+  assert.ok(room.game.turnAt > Date.now() - 5000);
+
+  // Turn expiry waits for reconnection; the existing disconnect forfeit still works.
+  await m.setAdmin("game/turnAt", Date.now() - 31000);
+  b.db.goOffline();
+  await reloaded.db.goOffline();
+  await until(async () => !(await m.read()).players.p2.presence.connections);
+  room = await m.read();
+  await assert.rejects(a.net.claimTurnTimeout(code, "p1", expected()));
+  await m.setAdmin("players/p2/presence/disconnectedAt", Date.now() - 61000);
+  await a.net.claimTimeout(code, "p1");
+  room = await m.read();
+  assert.equal(room.game.gameOver.reason, "Desconexión del rival");
+  assert.equal(room.game.gameOver.winner, "p1");
+  await env.withSecurityRulesDisabled(ctx => ctx.database().ref(m.path).remove());
+  b.db.goOnline();
+  await reloaded.db.goOnline();
+});
+
+test("best of 3 and best of 5 advance automatically and rematch starts a new series", async () => {
+  for (const [bestOf, winners] of [
+    [3, ["p1", "p1"]],
+    [3, ["p1", "p2", "p1"]],
+    [5, ["p2", "p1", "p2", "p1", "p2"]],
+  ]) {
+    const m = await match("series-" + bestOf + "-" + winners.length, { turnSeconds: 60, bestOf });
+    const { a, b, code } = m;
+    const score = { p1: 0, p2: 0 };
+    for (let i = 0; i < winners.length; i++) {
+      let room = await m.read();
+      const breaker = i % 2 === 0 ? "p1" : "p2";
+      assert.equal(room.game.round, i + 1);
+      assert.equal(room.game.turn, breaker);
+
+      // Give the next winner the turn through a timer expiry when needed.
+      if (winners[i] !== room.game.turn) {
+        if (room.game.turnAt) await m.setAdmin("game/turnAt", Date.now() - 61000);
+        else await m.setAdmin("players/p2/joinedAt", Date.now() - 61000);
+        const g = (await m.read()).game;
+        await a.net.claimTurnTimeout(code, "p1", { round: g.round, seq: g.seq });
+        const placed = (await m.read()).game.correction.balls;
+        await m.clients[winners[i]].net.sendCorrection(code, winners[i], placed, winners[i], { ballInHand: false });
+      }
+      await m.win(winners[i]);
+      score[winners[i]]++;
+      room = await m.read();
+      assert.deepEqual(room.game.series, score);
+      const expected = { round: room.game.round, seq: room.game.seq };
+      if (i < winners.length - 1) {
+        await a.net.requestRematch(code, "p1");
+        assert.equal((await m.read()).game.rematch, undefined);
+        const races = await Promise.allSettled([
+          a.net.advanceSeries(code, "p1", expected),
+          b.net.advanceSeries(code, "p2", expected),
+        ]);
+        assert.equal(races.filter(r => r.status === "fulfilled").length, 1);
+        room = await m.read();
+        assert.equal(room.game.gameOver, undefined);
+        assert.deepEqual(room.game.series, score);
+      } else {
+        await assert.rejects(a.net.advanceSeries(code, "p1", expected));
+      }
+    }
+    const last = (await m.read()).game;
+    await a.net.requestRematch(code, "p1");
+    await b.net.requestRematch(code, "p2");
+    const fresh = (await m.read()).game;
+    assert.equal(fresh.round, last.round + 1);
+    assert.equal(fresh.turn, fresh.round % 2 ? "p1" : "p2");
+    assert.deepEqual(fresh.series, { p1: 0, p2: 0 });
+
+    // Disconnect forfeits end the series instead of starting another game.
+    b.db.goOffline();
+    await until(async () => !(await m.read()).players.p2.presence.connections);
+    await m.setAdmin("players/p2/presence/disconnectedAt", Date.now() - 61000);
+    await a.net.claimTimeout(code, "p1");
+    const forfeited = (await m.read()).game;
+    assert.deepEqual(forfeited.series, { p1: 1, p2: 0 });
+    await assert.rejects(a.net.advanceSeries(code, "p1", { round: forfeited.round, seq: forfeited.seq }));
+    await env.withSecurityRulesDisabled(ctx => ctx.database().ref(m.path).remove());
+    b.db.goOnline();
+  }
+
+  const defaults = await match("defaults", {});
+  const room = await defaults.read();
+  assert.equal(room.settings, undefined);
+  assert.equal(room.game.series, undefined);
+  assert.equal(room.game.turnAt, undefined);
+  await defaults.a.net.leaveRoom(defaults.code, "p1");
+});
+
+test("rules restrict room settings, timer expiry, series scores and heartbeats", async () => {
+  const m = await match("qol-rules", { turnSeconds: 30, bestOf: 3 });
+  const A = m.raw("qol-rules-a"), B = m.raw("qol-rules-b"), C = m.raw("qol-rules-c");
+  await assertFails(A.child("settings/turnSeconds").set(60));
+  await assertFails(B.child("settings/bestOf").set(5));
+  await assertFails(A.child("settings").remove());
+  await assertFails(B.child("players/p2/joinedAt").set(sdk.serverTimestamp()));
+
+  const creator = env.authenticatedContext("qol-creator").database();
+  const initial = {
+    createdAt: sdk.serverTimestamp(),
+    players: { p1: { uid: "qol-creator", name: "Host", presence: { disconnectedAt: sdk.serverTimestamp() } } },
+    game: { round: 1, seq: 0, turn: "p1", scores: { p1: 0, p2: 0 }, rackOrder: "12345679abcdef" },
+  };
+  for (const settings of [{ turnSeconds: 10 }, { bestOf: 2 }, { bestOf: 3, extra: true }]) {
+    await assertFails(creator.ref("rooms/ABCDE").set({ ...initial, settings }));
+  }
+  await assertFails(creator.ref("rooms/ABCDE").set({ ...initial, settings: { bestOf: 3 } }));
+  await creator.ref("rooms/ABCDE").set({ ...initial, settings: { turnSeconds: 60 } });
+  await creator.ref("rooms/ABCDE").remove();
+
+  let room = await m.read();
+  const expired = g => ({
+    ...g, seq: g.seq + 1, turn: "p2", turnAt: sdk.serverTimestamp(),
+    correction: { balls: initialBalls, by: "p1", ballInHand: true, ts: g.seq + 1 },
+    foul: { by: "p1", reason: "Tiempo agotado", ts: g.seq + 1 },
+  });
+  await assertFails(B.child("game").set(expired(room.game)));
+  await m.setAdmin("players/p2/joinedAt", Date.now() - 31000);
+  room = await m.read();
+  const g = room.game;
+  await assertFails(B.child("game").set({ ...expired(g), turn: "p1" }));
+  await assertFails(B.child("game").set({
+    ...expired(g), correction: { ...expired(g).correction, ballInHand: false },
+  }));
+  await assertFails(B.child("game").set({ ...expired(g), series: { p1: 0, p2: 1 } }));
+  await assertFails(C.child("game").set(expired(g)));
+  const fabricated = structuredClone(initialBalls);
+  fabricated[0].potted = true;
+  for (const invalid of [balls, fabricated]) {
+    await assertFails(B.child("game").set({
+      ...expired(g), correction: { ...expired(g).correction, balls: invalid },
+    }));
+  }
+  await B.child("game").set(expired(g));
+
+  const changed = (await m.read()).game;
+  const moved = structuredClone(changed.correction.balls);
+  moved[0].x += 10;
+  await m.setAdmin("game/turnAt", Date.now() - 31000);
+  const latest = (await m.read()).game;
+  await assertFails(A.child("game").set({
+    ...latest, seq: latest.seq + 1, turn: "p1", turnAt: sdk.serverTimestamp(),
+    correction: { balls: moved, by: "p2", ballInHand: true, ts: latest.seq + 1 },
+    foul: { by: "p2", reason: "Tiempo agotado", ts: latest.seq + 1 },
+  }));
+
+  // Expired turns reject cue placement until the timeout is resolved.
+  await assert.rejects(m.b.net.sendCorrection(m.code, "p2", initialBalls, "p2", { ballInHand: false }));
+  await m.setAdmin("game/turnAt", Date.now());
+
+  // p2 places the cue and finishes a game; check direct series validation afterward.
+  await m.b.net.sendCorrection(m.code, "p2", initialBalls, "p2", { ballInHand: false });
+  await m.b.net.sendShot(m.code, "p2", 30, 20);
+  const shooting = (await m.read()).game;
+  const end = {
+    ...shooting, seq: shooting.seq + 1, shot: null,
+    correction: { balls, by: "p2", ballInHand: false, ts: shooting.seq + 1 },
+    foul: null,
+    gameOver: { winner: "p2", reason: "Bola 8 legal", ts: shooting.seq + 1 },
+    scores: { ...shooting.scores, p2: shooting.scores.p2 + 1 },
+    turnAt: sdk.serverTimestamp(),
+  };
+  await assertFails(B.child("game").set({
+    ...end, gameOver: { ...end.gameOver, reason: "Desconexión del rival" },
+    series: { p1: 0, p2: 1 },
+  }));
+  await assertFails(B.child("game").set({ ...end, series: { p1: 0, p2: 2 } }));
+  await assertFails(B.child("game").set({ ...end, series: { p1: 1, p2: 0 } }));
+  await assertFails(B.child("game").set({ ...end, series: { p1: 0, p2: 0 } }));
+  await B.child("game").set({ ...end, series: { p1: 0, p2: 1 } });
+
+  const ended = (await m.read()).game;
+  const nextGame = {
+    round: ended.round + 1, seq: ended.seq + 1, scores: ended.scores, series: ended.series,
+    turn: "p2", rackOrder: ended.rackOrder, turnAt: sdk.serverTimestamp(),
+  };
+  await assertFails(A.child("game").set({ ...nextGame, series: { p1: 0, p2: 0 } }));
+  await assertFails(A.child("game").set({ ...nextGame, turn: "p1" }));
+  await A.child("game").set(nextGame);
+
+  const hb = { ts: sdk.serverTimestamp() };
+  await assertFails(B.child("players/p1/heartbeat").set(hb));
+  await assertFails(C.child("players/p1/heartbeat").set(hb));
+  await assertFails(A.child("players/p1/heartbeat").set({ ts: 123 }));
+  await assertFails(A.child("players/p1/heartbeat").set({ ts: sdk.serverTimestamp(), ms: -1 }));
+  await assertFails(A.child("players/p1/heartbeat").set({ ts: sdk.serverTimestamp(), extra: 1 }));
+  const ms = await m.a.net.sendHeartbeat(m.code, "p1");
+  assert.equal((await m.read()).players.p1.heartbeat.ms, ms);
+  await assertFails(A.child("players/p1/heartbeat").set({ ts: sdk.serverTimestamp(), ms: 20 }));
+  await assertFails(A.child("players/p1/heartbeat").remove());
+  await assertFails(B.child("players/p1/heartbeat/ms").set(10));
+  await m.setAdmin("players/p1/heartbeat", { ts: Date.now() - 10100, ms: 20 });
+  const nextMs = await m.a.net.sendHeartbeat(m.code, "p1", 45);
+  assert.equal((await m.read()).players.p1.heartbeat.ms, 45);
+  assert.equal(typeof nextMs, "number");
+  await m.a.net.leaveRoom(m.code, "p1");
+});
+
+test("expired turns reject shots and cue placement before the timeout is claimed", async () => {
+  const m = await match("late-shot", { turnSeconds: 30 });
+  const { a, b, code } = m;
+  const A = m.raw("late-shot-a");
+
+  await m.setAdmin("players/p2/joinedAt", Date.now() - 31000);
+  let room = await m.read();
+  await assertFails(A.child("game").set({
+    ...room.game, seq: room.game.seq + 1,
+    shot: { by: "p1", vx: 30, vy: 20, ts: room.game.seq + 1 },
+  }));
+  await assert.rejects(a.net.sendShot(code, "p1", 30, 20));
+
+  // A quick reconnect does not reset the independent turn clock.
+  const before = room.game;
+  b.db.goOffline();
+  await until(async () => !(await m.read()).players.p2.presence.connections);
+  b.db.goOnline();
+  await until(async () => (await m.read()).players.p2.presence.connections);
+  assert.deepEqual((await m.read()).game, before);
+
+  await b.net.claimTurnTimeout(code, "p2", { round: before.round, seq: before.seq });
+  room = await m.read();
+  assert.equal(room.game.turn, "p2");
+  await b.net.sendCorrection(code, "p2", initialBalls, "p2", { ballInHand: false });
+  await b.net.sendShot(code, "p2", 30, 20);
+  await a.net.leaveRoom(code, "p1");
 });

@@ -58,6 +58,22 @@ function player(me, other) {
       ts: { ".validate": "newData.isNumber() && newData.val() == now" },
       ...known,
     },
+    heartbeat: {
+      // Deleting would reset the rate limit; only whole-room deletion removes it.
+      ".write": all("auth != null", "data.parent().child('uid').val() == auth.uid", "newData.exists()"),
+      ".validate": all(required("ts"),
+        any("!data.exists()", "now - " + old("ts") + " >= 10000",
+          // Publish the first measured round trip once.
+          all(same("ts"), "!" + was("ms"), has("ms")))),
+      ts: {
+        ".validate": all("newData.isNumber()",
+          any("newData.val() == now", all("data.exists()", "newData.val() == data.val()"))),
+      },
+      ms: {
+        ".validate": all("newData.isNumber()", "newData.val() % 1 == 0", "newData.val() >= 0", "newData.val() <= 60000"),
+      },
+      ...known,
+    },
     presence: {
       ".write": all("auth != null", "data.parent().child('uid').val() == auth.uid", "newData.exists()",
         any(was("connections"), `${old("disconnectedAt")} + 60000 > now`,
@@ -77,6 +93,12 @@ function player(me, other) {
     ...known,
   };
   if (me === "p2") {
+    result.joinedAt = {
+      ".write": all("auth != null", "!data.exists()", "newData.exists()",
+        "data.parent().child('uid').val() == auth.uid",
+        "data.parent().parent().parent().child('settings/turnSeconds').exists()"),
+      ".validate": all("newData.isNumber()", "newData.val() == now"),
+    };
     result[".write"] = all("auth != null", "!data.exists()", "newData.exists()",
       "data.parent().child('p1/uid').exists()", "data.parent().child('p1/uid').val() != auth.uid",
       `${next("uid")} == auth.uid`);
@@ -111,13 +133,95 @@ const placeCue = all(
 );
 const correct = all(absent("shot"), `${next("correction/ts")} == ${next("seq")}`,
   `${next("correction/by")} == ${old("turn")}`, any(settle, placeCue));
+const point = slot => all(`!${was("gameOver")}`, `${next("gameOver/winner")} == '${slot}'`);
+const roomSetting = key => "data.parent().child('settings/" + key + "')";
+const createSetting = key => "newData.parent().child('settings/" + key + "').exists()";
+const timed = roomSetting("turnSeconds") + ".exists()";
+const isSeries = roomSetting("bestOf") + ".exists()";
+const turnLimit = "(" + roomSetting("turnSeconds") + ".val() * 1000)";
+const expiredSince = start => "(" + start + " + " + turnLimit + " <= now)";
+const turnExpired = all(timed, any(
+  all(was("turnAt"), expiredSince(old("turnAt"))),
+  all("!" + was("turnAt"), "data.parent().child('players/p2/joinedAt').exists()",
+    expiredSince("data.parent().child('players/p2/joinedAt').val()")),
+  all("!" + was("turnAt"), "!data.parent().child('players/p2/joinedAt').exists()",
+    expiredSince("data.parent().child('players/p2/presence/disconnectedAt').val()")),
+));
+const turnTimeout = all(
+  turnExpired, "!" + was("shot"), online("p1"), online("p2"),
+  absent("shot", "gameOver", "rematch"), same("round", "groups/p1"),
+  next("turn") + " != " + old("turn"),
+  required("correction", "foul"),
+  next("correction/ts") + " == " + next("seq"),
+  next("correction/by") + " == " + old("turn"),
+  next("correction/ballInHand") + " == true",
+  next("foul/by") + " == " + old("turn"),
+  next("foul/reason") + " == 'Tiempo agotado'",
+  next("foul/ts") + " == " + next("seq"),
+);
+
+const seriesFinished = (value) => any(
+  all(roomSetting("bestOf") + ".val() == 3", any(value("series/p1") + " == 2", value("series/p2") + " == 2")),
+  all(roomSetting("bestOf") + ".val() == 5", any(value("series/p1") + " == 3", value("series/p2") + " == 3")),
+);
+const oldSeriesDone = any(seriesFinished(old), old("gameOver/reason") + " == 'Desconexión del rival'");
+const nextSeriesGame = all(isSeries, "!" + oldSeriesDone, noEvents,
+  next("round") + " == " + old("round") + " + 1",
+  any(all(next("round") + " % 2 == 1", next("turn") + " == 'p1'"),
+    all(next("round") + " % 2 == 0", next("turn") + " == 'p2'")));
+
+const existingSeriesRule = any(
+  all("!" + isSeries, absent("series")),
+  all(isSeries, required("series"), any(
+    all("!data.exists()", next("series/p1") + " == 0", next("series/p2") + " == 0"),
+    all("data.exists()", any(
+      all(was("gameOver"), next("round") + " != " + old("round"), any(
+        all(oldSeriesDone, next("series/p1") + " == 0", next("series/p2") + " == 0"),
+        all("!" + oldSeriesDone, same("series/p1", "series/p2")))),
+      all("!" + was("gameOver"), any(
+        ...slots.map(slot => all(point(slot),
+          next("series/" + slot) + " == " + old("series/" + slot) + " + 1",
+          same("series/" + (slot === "p1" ? "p2" : "p1")))))),
+      all(same("series/p1", "series/p2"),
+        any(was("gameOver"), absent("gameOver")),
+        any("!" + was("gameOver"), next("round") + " == " + old("round"))),
+    )),
+  )),
+);
+
+const existingTimerRule = any(
+  all("!" + timed, absent("turnAt")),
+  all(timed, any(
+    all("!data.exists()", absent("turnAt")),
+    all("data.exists()", any(
+      all(next("round") + " != " + old("round"), next("turnAt") + " == now"),
+      all(next("round") + " == " + old("round"), any(
+        all(was("shot"), absent("shot"), next("turnAt") + " == now"),
+        all(turnTimeout, next("turnAt") + " == now"),
+        all("!" + was("shot"), same("turnAt"),
+          // Only cue placement preserves the current turn's clock.
+          any(all(has("correction"), next("correction/ballInHand") + " == false",
+            old("correction/ballInHand") + " == true", same("turn")),
+            all(has("shot"), "!" + was("shot")),
+            all(has("gameOver")),
+            all(has("rematch")))),
+        // A disconnect forfeit can also happen while balls are moving.
+        all(has("gameOver"), next("gameOver/reason") + " == 'Desconexión del rival'", same("turnAt")),
+      )),
+    )),
+  )),
+);
+
 const timeout = all(
   absent("shot", "foul"), unaltered, `${next("gameOver/reason")} == 'Desconexión del rival'`,
   eitherSeat((me, opponent) => all(actor(me), `${next("gameOver/winner")} == '${me}'`,
     `!${online(opponent)}`, `${seat(opponent, "presence/disconnectedAt")}.val() + 60000 <= now`)),
 );
+const withinTime = any("!" + timed, "!" + turnExpired);
 const play = all(`!${was("gameOver")}`, absent("rematch"), same("round"),
-  any(all(myTurn, any(startShot, correct)), timeout));
+  any(all(myTurn, any(
+    all(withinTime, any(startShot, all(correct, placeCue))),
+    all(correct, settle))), timeout, turnTimeout));
 const firstVote = all(
   `!${was("rematch")}`, unaltered, same("round", "gameOver/ts", "gameOver/winner", "gameOver/reason"),
   absent("shot", "foul"),
@@ -130,15 +234,30 @@ const rematch = all(
     all(`${next("round")} % 2 == 0`, `${next("turn")} == 'p2'`)),
   eitherSeat((me, opponent) => all(actor(me), was(`rematch/${opponent}`))),
 );
-const point = slot => all(`!${was("gameOver")}`, `${next("gameOver/winner")} == '${slot}'`);
 const scores = slots.map(slot => any(
   all(point(slot), `${next(`scores/${slot}`)} == ${old(`scores/${slot}`)} + 1`),
   all(`!${point(slot)}`, same(`scores/${slot}`)),
 ));
 const create = all("!data.exists()", noEvents, `${next("round")} == 1`, `${next("turn")} == 'p1'`,
   `${next("seq")} == 0`, `${next("scores/p1")} == 0`, `${next("scores/p2")} == 0`);
-const advance = all("data.exists()", `${next("seq")} == ${old("seq")} + 1`, ...scores,
-  any(play, all(was("gameOver"), any(firstVote, rematch))));
+const endTransition = any(
+  all(any("!" + isSeries, oldSeriesDone), any(firstVote, rematch)),
+  nextSeriesGame);
+const seriesRule = any(
+  all("!data.exists()", any(
+    all(createSetting("bestOf"), required("series"), next("series/p1") + " == 0", next("series/p2") + " == 0"),
+    all("!" + createSetting("bestOf"), absent("series")))),
+  all("data.exists()", existingSeriesRule));
+const timerRule = any(
+  all("!data.exists()", absent("turnAt")),
+  all("data.exists()", existingTimerRule));
+
+const forfeitReason = any("!" + any(timed, isSeries), next("gameOver/reason") + " != 'Desconexión del rival'",
+  all(was("gameOver"), same("gameOver/reason")), timeout);
+const advance = all("data.exists()", forfeitReason, `${next("seq")} == ${old("seq")} + 1`, ...scores,
+  any(play, all(was("gameOver"), endTransition)), seriesRule, timerRule);
+
+const canonicalRack = "CANONICAL_INITIAL_RACK";
 
 const rack = "12345679abcdef";
 const balls = {
@@ -151,7 +270,11 @@ const balls = {
       "newData.child('potted').isBoolean()",
       // Freeze the previous correction during shots/votes/timeouts. When
       // placing a cue, only the cue (last rack index) can move.
-      any(same("x", "y", "potted"), "data.parent().parent().parent().child('shot').exists() && !newData.parent().parent().parent().child('shot').exists() && newData.parent().parent().child('ts').val() != data.parent().parent().child('ts').val()",
+      any(same("x", "y", "potted"),
+        // The first turn can expire before any correction exists.
+        all("!data.exists()", "!" + "data.parent().parent().exists()",
+          "newData.parent().parent().parent().child('foul/reason').val() == 'Tiempo agotado'", canonicalRack),
+        "data.parent().parent().parent().child('shot').exists() && !newData.parent().parent().parent().child('shot').exists() && newData.parent().parent().child('ts').val() != data.parent().parent().child('ts').val()",
         all("$index == '15'", "data.parent().parent().child('ballInHand').val() == true",
           "newData.parent().parent().child('ballInHand').val() == false", `${next("potted")} == false`)),
     ),
@@ -201,6 +324,13 @@ const game = {
     reason: { ".validate": "newData.isString() && newData.val().length <= 160" },
   },
   rematch: fields("p1", "p2"),
+  turnAt: { ".validate": "newData.isNumber()" },
+  series: {
+    ".validate": required("p1", "p2"),
+    p1: { ".validate": all("newData.isNumber()", "newData.val() % 1 == 0", "newData.val() >= 0", "newData.val() <= 3") },
+    p2: { ".validate": all("newData.isNumber()", "newData.val() % 1 == 0", "newData.val() >= 0", "newData.val() <= 3") },
+    ...known,
+  },
   ...known,
 };
 
@@ -211,8 +341,19 @@ const rooms = {
     ".write": all("auth != null", "$code.matches(/^[A-HJ-NP-Z2-9]{5}$/)", any(
       all("!data.exists()", `${next("players/p1/uid")} == auth.uid`, absent("players/p2")),
       all(member, "!newData.exists()"))),
-    ".validate": all(required("createdAt", "players", "game"), has("players/p1")),
+    ".validate": all(required("createdAt", "players", "game"), has("players/p1"),
+      any("data.exists()", any(
+        all(has("settings/bestOf"), required("game/series"),
+          next("game/series/p1") + " == 0", next("game/series/p2") + " == 0"),
+        all(absent("settings/bestOf"), absent("game/series"))))),
     createdAt: { ".validate": "newData.val() == now" },
+    // No child write grant: the host sets these only when creating the room.
+    settings: {
+      ".validate": any(has("turnSeconds"), has("bestOf")),
+      turnSeconds: { ".validate": all("newData.isNumber()", any("newData.val() == 30", "newData.val() == 60")) },
+      bestOf: { ".validate": all("newData.isNumber()", any("newData.val() == 3", "newData.val() == 5")) },
+      ...known,
+    },
     players: { p1: player("p1", "p2"), p2: player("p2", "p1"), ...known },
     game,
     ...known,
@@ -220,4 +361,10 @@ const rooms = {
 };
 
 const rules = { ".read": false, ".write": false, rooms, leaderboard };
-writeFileSync(join(__dirname, "../database.rules.json"), JSON.stringify({ rules }, null, 2).replaceAll("\x7f", "\\u007f") + "\n");
+import("../js/rack.js").then(({ createRack }) => {
+  const exact = all(next("potted") + " == false", any(...createRack().balls.map((ball, i) =>
+    all("$index == '" + i + "'", next("x") + " == " + ball.x, next("y") + " == " + ball.y))));
+  const validation = balls["$index"];
+  validation[".validate"] = validation[".validate"].replace(canonicalRack, exact);
+  writeFileSync(join(__dirname, "../database.rules.json"), JSON.stringify({ rules }, null, 2).replaceAll("\x7f", "\\u007f") + "\n");
+});

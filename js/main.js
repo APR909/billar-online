@@ -3,7 +3,7 @@ import { startTableEffects, flarePocket, initEffectsToggle, startSoulPool, spark
 import { STEP_SECONDS } from "./physics.js";
 import { Game, validPlacement, cpuShot, opponent, targetGroup } from "./game.js";
 import { createInput, drawAim, MAX_SHOT_SPEED } from "./input.js";
-import { playStrike, playBallHit, playCushionHit, playPot, playFoul, playTurn, playWin, playLose, playUi, playAlert, setCharge, initSfxToggle, startMusic, toggleMusic, isMusicMuted } from "./sound.js";
+import { playStrike, playBallHit, playCushionHit, playPot, playFoul, playTurn, playWin, playLose, playUi, playAlert, playTimerWarning, setCharge, initSfxToggle, startMusic, toggleMusic, isMusicMuted } from "./sound.js";
 import { initLeaderboard, completeSolo, formatTime } from "./leaderboard.js";
 import { initOnline } from "./online.js";
 
@@ -98,6 +98,29 @@ function updateStatus() {
     mode === "duel" ? player(turn) : myTurn ? "Tu turno" : `Turno de ${player(turn)}`;
   el("groupLine").textContent = solo ? "" : group ? (mode === "duel" ? "" : "Tú: ") + groupNames[group] : "Mesa abierta";
   el("scoreLine").textContent = remote ? online.score() : "";
+  const rivalConnection = remote ? online.rivalConnection() : null;
+  if (rivalConnection) {
+    const dot = document.createElement("span");
+    dot.className = "connection-dot";
+    dot.dataset.state = rivalConnection.state;
+    dot.tabIndex = 0;
+    dot.setAttribute("role", "img");
+    dot.setAttribute("aria-label", rivalConnection.text);
+    dot.title = rivalConnection.text;
+    el("scoreLine").append(dot);
+    if (rivalConnection.state === "offline") el("scoreLine").append(" desconectado");
+  }
+  const series = remote ? online.series() : null;
+  show("seriesLine", Boolean(series));
+  if (series) el("seriesLine").textContent = series.text;
+  const timer = remote ? online.turnTimer() : null;
+  show("turnTimer", Boolean(timer));
+  if (timer) {
+    const who = timer.turn === me ? "Tú" : player(timer.turn);
+    el("turnTimer").textContent = timer.moving ? "Tiempo en pausa · bolas en movimiento" :
+      who + " · " + timer.seconds + " s";
+    el("turnTimer").classList.toggle("warning", !timer.paused && timer.seconds <= 10);
+  }
   if (remote && !gameOver && online.nickname(turn)) {
     el("turnIndicator").textContent = online.nickname(turn) + (myTurn ? " · tu turno" : " · su turno");
   }
@@ -222,6 +245,17 @@ function complete() {
       (online.nickname(me) || "Tú") + " vs " + (online.nickname(opponent(me)) || "Rival") : "";
     show("onlineEndPlayers", Boolean(players));
     el("onlineEndReason").textContent = reason || "Bola 8";
+    const series = mode === "online" ? online.series() : null;
+    show("onlineEndSeries", Boolean(series));
+    show("rematchBtn", !series?.continues);
+    if (series) {
+      const name = winner === me ? "Tú" : (online.nickname(winner) || online.name(winner) || "Rival");
+      const result = series.continues ?
+        (winner === me ? "Has ganado esta partida" : name + " gana esta partida") :
+        (winner === me ? "¡Has ganado la serie!" : name === "Rival" || name === "Tú" ?
+          "Tu rival gana la serie" : name + " gana la serie");
+      el("onlineEndSeries").textContent = series.text + " · " + result;
+    }
     el("rematchBtn").disabled = false;
     el("rematchStatus").textContent = "";
     show("onlineEndOverlay", true);
@@ -363,7 +397,7 @@ el("rematchBtn").onclick = () => game.mode === "online" ? online.rematch() : new
 el("btnOnlineEndClose").onclick = () => game.mode === "online" ? online.leave() : leaveGame();
 
 const online = initOnline({
-  screen, leaveGame, strike, updateStatus, alert: playAlert,
+  screen, leaveGame, strike, updateStatus, alert: playAlert, timerWarning: playTimerWarning,
   atTitle: () => currentScreen === "titleScreen",
   start: order => newGame("online", order),
   sync(room) {
