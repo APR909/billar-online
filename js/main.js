@@ -3,7 +3,7 @@ import { startTableEffects, flarePocket, initEffectsToggle, startSoulPool, spark
 import { STEP_SECONDS } from "./physics.js";
 import { Game, validPlacement, cpuShot, opponent, targetGroup } from "./game.js";
 import { createInput, drawAim, MAX_SHOT_SPEED } from "./input.js";
-import { playStrike, playBallHit, playCushionHit, playPot, playFoul, playTurn, playWin, playLose, playUi, playAlert, playTimerWarning, setCharge, initSfxToggle, startMusic, toggleMusic, isMusicMuted } from "./sound.js";
+import { playStrike, playBallHit, playCushionHit, playPot, playFoul, playTurn, playWin, playLose, playUi, playAlert, playTimerWarning, setCharge, initSfxToggle, startMusic, toggleMusic, isMusicMuted, setMusicMode } from "./sound.js";
 import { initLeaderboard, completeSolo, formatTime } from "./leaderboard.js";
 import { initOnline } from "./online.js";
 
@@ -28,6 +28,7 @@ function screen(id) {
     show(name, name === id);
   }
   document.body.classList.toggle("playing", id === "gameStage");
+  setMusicMode(id === "gameStage" ? game?.mode : null);
 }
 
 function isCPU() {
