@@ -4,6 +4,14 @@ import { NAME_KEY, EMOTES, REACTION_MS, filterName, sanitizeName, inviteLink, pa
 const SEAT_KEY = "billar-seat";
 const el = id => document.getElementById(id);
 const DISCONNECT_MS = 60000;
+const HEARTBEAT_MS = 10000;
+
+function seriesContinues(room) {
+  const bestOf = room?.settings?.bestOf;
+  if (!bestOf || !room.gameOver || room.gameOver.reason === "Desconexión del rival") return false;
+  const target = Math.ceil(bestOf / 2);
+  return (room.series?.p1 ?? 0) < target && (room.series?.p2 ?? 0) < target;
+}
 
 function saveSeat(seat) {
   try {
@@ -53,6 +61,10 @@ export function initOnline(ui) {
 
   function busy(value) {
     for (const id of ["btnCreateRoom", "btnJoinRoom", "btnGoogleSignIn"]) el(id).disabled = value;
+    for (const id of ["turnTimerSelect", "seriesSelect"]) {
+      const select = el(id);
+      if (select) select.disabled = value;
+    }
   }
 
   function showProfile() {
@@ -80,6 +92,8 @@ export function initOnline(ui) {
     active?.releaseTab?.();
     active?.stop?.();
     clearTimeout(active?.reactionTimer);
+    clearTimeout(active?.heartbeatTimer);
+    clearTimeout(active?.seriesTimer);
     restoreTitle();
     document.querySelector?.(".table-wrap")?.querySelectorAll(".floating-emote").forEach(n => n.remove());
     if (el("confirmDialog").open) el("confirmDialog").close("cancel");
@@ -126,8 +140,139 @@ export function initOnline(ui) {
     return "";
   }
 
+  function now() {
+    return net?.serverNow ? net.serverNow() : Date.now();
+  }
+
+  function turnInfo(active = session) {
+    const room = active?.room;
+    const limit = room?.settings?.turnSeconds;
+    if (!limit || room.status !== "playing" || room.gameOver) return null;
+    const start = room.turnAt ?? room.players.p2?.joinedAt;
+    if (start == null) return null;
+    let time = now();
+    let paused = Boolean(room.shot) || !active.connected;
+    for (const p of Object.values(room.players)) {
+      if (!p.online) {
+        paused = true;
+        if (p.disconnectedAt != null) time = Math.min(time, p.disconnectedAt);
+      }
+    }
+    const ms = Math.max(0, start + limit * 1000 - time);
+    return { ms, seconds: Math.ceil(ms / 1000), paused, moving: Boolean(room.shot), turn: room.turn, limit };
+  }
+
+  function scheduleHeartbeat(active, delay) {
+    if (session !== active || active.heartbeatTimer || active.heartbeatBusy || active.heartbeatStopped || !net.sendHeartbeat) return;
+    active.heartbeatTimer = setTimeout(async () => {
+      active.heartbeatTimer = null;
+      if (session !== active) return;
+      active.heartbeatBusy = true;
+      let next = HEARTBEAT_MS;
+      try {
+        if (!active.spectator && active.connected && active.room?.status === "playing" && !document.hidden) {
+          const mine = active.room.players[active.playerId]?.heartbeat;
+          const wait = mine ? mine.ts + HEARTBEAT_MS - now() : 0;
+          if (wait > 0) {
+            next = wait + 200;
+          } else {
+            active.latency = await net.sendHeartbeat(active.code, active.playerId,
+              active.latency ?? mine?.ms ?? null);
+          }
+        }
+      } catch (error) {
+        console.warn(error);
+        // Older deployed rules do not allow heartbeats; gameplay can continue.
+        if (error?.code === "PERMISSION_DENIED" || /permission.?denied/i.test(error?.message || "")) {
+          active.heartbeatStopped = true;
+          return;
+        }
+      }
+      active.heartbeatBusy = false;
+      if (session === active) scheduleHeartbeat(active, next);
+    }, delay);
+  }
+
+  function scheduleSeries(active) {
+    const room = active.room;
+    if (active.spectator || !seriesContinues(room) || !active.connected ||
+        !room.players.p1?.online || !room.players.p2?.online) return;
+    const key = room.round + ":" + room.seq;
+    if (active.seriesKey === key) return;
+    active.seriesKey = key;
+    clearTimeout(active.seriesTimer);
+    const expected = { round: room.round, seq: room.seq };
+    // The host advances first; the other player provides a fallback.
+    active.seriesTimer = setTimeout(async () => {
+      active.seriesTimer = null;
+      if (session !== active) return;
+      try {
+        await net.advanceSeries(active.code, active.playerId, expected);
+      } catch (error) {
+        if (error?.code !== "billar/stale-move") {
+          console.warn(error);
+          active.seriesTimer = setTimeout(() => {
+            active.seriesTimer = null;
+            if (session === active) {
+              active.seriesKey = null;
+              scheduleSeries(active);
+            }
+          }, 3000);
+        }
+      }
+    }, active.playerId === "p1" ? 1500 : 3000);
+  }
+
+  function checkTurn(active) {
+    const info = turnInfo(active);
+    if (!info) {
+      active.lastTurnDisplay = null;
+      return;
+    }
+    const room = active.room;
+    const key = room.round + ":" + room.seq;
+    const display = key + ":" + info.seconds + ":" + info.paused;
+    if (active.lastTurnDisplay !== display) {
+      active.lastTurnDisplay = display;
+      ui.updateStatus();
+      if (!info.paused && !active.spectator && info.seconds <= 10 && info.seconds > 0) {
+        const warning = key + ":" + info.seconds;
+        if (active.lastWarning !== warning) {
+          active.lastWarning = warning;
+          ui.timerWarning?.();
+        }
+      }
+    }
+    if (info.paused || info.ms > 0 || active.spectator || active.turnClaim) return;
+    // Let the opponent claim first to avoid two simultaneous transactions.
+    const own = room.turn === active.playerId;
+    const start = room.turnAt ?? room.players.p2?.joinedAt;
+    const overdue = now() - (start + room.settings.turnSeconds * 1000);
+    if (own && overdue < 1000) return;
+    if (active.turnClaimKey === key) return;
+    active.turnClaim = true;
+    active.turnClaimKey = key;
+    net.claimTurnTimeout(active.code, active.playerId, { round: room.round, seq: room.seq })
+      .catch(error => {
+        // A shot or the other client may already have resolved this turn.
+        if (error?.code !== "billar/stale-move" && session === active) {
+          console.warn(error);
+          setTimeout(() => {
+            if (session === active && active.turnClaimKey === key) active.turnClaimKey = null;
+          }, 3000);
+        }
+      })
+      .finally(() => { active.turnClaim = false; });
+  }
+
   function rematchStatus(active) {
     if (!active.room?.gameOver) return;
+    if (seriesContinues(active.room)) {
+      el("rematchBtn").classList.add("hidden");
+      el("rematchStatus").textContent = status() || "Preparando la siguiente partida…";
+      return;
+    }
+    el("rematchBtn").classList.remove("hidden");
     const votes = active.room.rematch || {};
     const voted = votes[active.playerId];
     el("rematchBtn").disabled = Boolean(voted || status() || active.spectator);
@@ -190,6 +335,9 @@ export function initOnline(ui) {
       ui.connectionChanged();
     }
     rematchStatus(active);
+    if (room.players.p1?.online && room.players.p2?.online) scheduleHeartbeat(active, 500);
+    scheduleSeries(active);
+    checkTurn(active);
     ui.updateStatus();
   }
 
@@ -278,7 +426,12 @@ export function initOnline(ui) {
       let saved;
       try { saved = JSON.parse(sessionStorage.getItem(SEAT_KEY)); } catch {}
       const rejoining = !create && saved?.code === code;
-      const seat = create ? await net.createRoom(nickname) : rejoining ?
+      const options = create ? {
+        turnSeconds: Number(el("turnTimerSelect")?.value || 0),
+        bestOf: Number(el("seriesSelect")?.value || 1),
+      } : null;
+      const custom = options && (options.turnSeconds || options.bestOf !== 1);
+      const seat = create ? (custom ? await net.createRoom(nickname, options) : await net.createRoom(nickname)) : rejoining ?
         await net.rejoinRoom(code, saved.playerId) : await net.joinRoom(code, nickname);
       if (id !== attempt) {
         if (create) await net.leaveRoom(seat.code, seat.playerId);
@@ -499,6 +652,29 @@ export function initOnline(ui) {
   }
   return {
     leave, status, nickname,
+    turnTimer: () => turnInfo(),
+    series() {
+      const room = session?.room;
+      if (!room?.settings?.bestOf) return null;
+      const me = session.playerId;
+      return {
+        text: "Serie " + (room.series?.[me] ?? 0) + "-" + (room.series?.[opponent(me)] ?? 0),
+        bestOf: room.settings.bestOf,
+        continues: seriesContinues(room),
+      };
+    },
+    rivalConnection() {
+      const active = session;
+      const p = active && rival(active);
+      if (!p) return null;
+      if (!active.connected || !p.online) return { state: "offline", text: "Desconectado" };
+      const ms = p.heartbeat?.ms;
+      if (ms == null) return { state: "unknown", text: "Midiendo latencia…" };
+      return {
+        state: ms < 150 ? "good" : ms < 400 ? "fair" : "poor",
+        text: "Latencia aproximada: " + ms + " ms",
+      };
+    },
     profile: () => net?.getProfile(),
     name: slot => nickname(slot) || session.room.players[slot]?.name || "Rival",
     code: () => session.code,
@@ -537,12 +713,16 @@ export function initOnline(ui) {
       write((code, id) => net.sendCorrection(code, id, game.positions(), turn, extra), true);
     },
     rematch() {
-      if (session?.spectator) return;
+      if (session?.spectator || seriesContinues(session?.room)) return;
       el("rematchBtn").disabled = true;
       write((code, id) => net.requestRematch(code, id));
     },
     checkTimeout() {
       const active = session;
+      if (active?.room) {
+        checkTurn(active);
+        scheduleSeries(active);
+      }
       if (!active?.offlineSince || !active.connected) return;
       if (active.lastCountdown === remaining(active)) return;
       active.lastCountdown = remaining(active);

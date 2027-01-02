@@ -1,5 +1,5 @@
 import { firebaseConfig } from "./firebase-config.js";
-import { generateRackOrder } from "./rack.js";
+import { generateRackOrder, createRack } from "./rack.js";
 import { sanitizeName, EMOTES } from "./social.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-app.js";
 import {
@@ -71,16 +71,26 @@ function decodeRack(game) {
   return Array.from(game.rackOrder, n => parseInt(n, 16));
 }
 
-function roomView({ game, players }) {
+const settingsByRoom = new Map();
+let serverOffset = 0;
+
+export function serverNow() {
+  return Date.now() + serverOffset;
+}
+
+function roomView({ game, players, settings }) {
   const seats = {};
-  for (const [slot, { uid, name, nickname, reaction, presence }] of Object.entries(players)) {
+  for (const [slot, { uid, name, nickname, reaction, presence, heartbeat, joinedAt }] of Object.entries(players)) {
     seats[slot] = { uid, name, online: !!presence.connections };
     if (nickname) seats[slot].nickname = nickname;
     if (reaction) seats[slot].reaction = reaction;
+    if (heartbeat) seats[slot].heartbeat = heartbeat;
+    if (joinedAt) seats[slot].joinedAt = joinedAt;
+    else if (slot === "p2") seats[slot].joinedAt = presence.disconnectedAt;
     if (!presence.connections) seats[slot].disconnectedAt = presence.disconnectedAt;
   }
   return {
-    ...game, rackOrder: decodeRack(game), groups: game.groups ?? {},
+    ...game, settings: settings ?? {}, rackOrder: decodeRack(game), groups: game.groups ?? {},
     players: seats, status: seats.p2 ? "playing" : "waiting",
   };
 }
@@ -193,19 +203,27 @@ async function sweepAbandoned(except) {
   try { localStorage.setItem(ROOM_HISTORY, JSON.stringify(keep.slice(0, 8))); } catch {}
 }
 
-export async function createRoom(nickname = "") {
+export async function createRoom(nickname = "", options = {}) {
   const uid = await ensureSignedIn();
   const p1 = player(uid, "p1", nickname);
+  const settings = {};
+  if (options.turnSeconds === 30 || options.turnSeconds === 60) settings.turnSeconds = options.turnSeconds;
+  if (options.bestOf === 3 || options.bestOf === 5) settings.bestOf = options.bestOf;
   const game = freshGame(1, 0, { p1: 0, p2: 0 });
+  if (settings.bestOf) game.series = { p1: 0, p2: 0 };
   for (let attempt = 0; ; attempt++) {
     const code = Array.from(crypto.getRandomValues(new Uint8Array(5)), n => alphabet[n % 32]).join("");
     try {
       // The create-only rule is the atomic collision check.
-      await set(roomRef(code), { createdAt: serverTimestamp(), players: { p1 }, game });
+      await set(roomRef(code), {
+        createdAt: serverTimestamp(), players: { p1 }, game,
+        ...(Object.keys(settings).length ? { settings } : {}),
+      });
     } catch (error) {
       if (error.code !== "PERMISSION_DENIED" || attempt >= 2) throw error;
       continue;
     }
+    settingsByRoom.set(code, settings);
     await startPresence(code, "p1", uid);
     rememberRoom(code);
     sweepAbandoned(code).catch(() => {});
@@ -248,7 +266,9 @@ export async function joinRoom(raw, nickname = "") {
     }
     throw new Error("La sala está llena.");
   }
-  const { game } = await readRoom(code);
+  const { game, settings = {} } = await readRoom(code);
+  settingsByRoom.set(code, settings);
+  if (settings.turnSeconds) await set(child(roomRef(code), "players/p2/joinedAt"), serverTimestamp());
   await startPresence(code, "p2", uid);
   rememberRoom(code);
   sweepAbandoned(code).catch(() => {});
@@ -259,13 +279,14 @@ export async function rejoinRoom(raw, playerId, _name) {
   const code = normalizeCode(raw);
   checkSlot(playerId);
   const uid = await ensureSignedIn();
-  const { players, game } = await readRoom(code);
+  const { players, game, settings = {} } = await readRoom(code);
   const seat = players[playerId];
   if (seat?.uid !== uid) {
     const error = new Error("Este asiento pertenece a otro jugador.");
     error.code = "billar/seat-gone";
     throw error;
   }
+  settingsByRoom.set(code, settings);
   await startPresence(code, playerId, uid);
   return {
     code, playerId, name: seat.name, rackOrder: decodeRack(game),
@@ -279,18 +300,24 @@ export function listenRoom(raw, { onRoom, onError, onConnected }) {
   const report = error => onError?.(error);
   session?.errors.add(report);
   const offConnection = onValue(connected, snap => onConnected?.(snap.val() === true), report);
+  const offClock = onValue(ref(db, ".info/serverTimeOffset"), snap => {
+    serverOffset = Number(snap.val()) || 0;
+  });
   const offRoom = onValue(roomRef(code), snap => {
     // Local onDisconnect events can also fire after the room was removed.
     if (!snap.hasChild("game")) {
       stopPresence(code);
       onRoom(null);
     } else {
-      onRoom(roomView(snap.val()));
+      const value = snap.val();
+      settingsByRoom.set(normalizeCode(code), value.settings ?? {});
+      onRoom(roomView(value));
     }
   }, report);
   return () => {
     offRoom();
     offConnection();
+    offClock();
     session?.errors.delete(report);
   };
 }
@@ -340,7 +367,13 @@ export async function leaveRoom(raw, playerId) {
 // Only transact on the game: presence changes never invalidate a shot. Don't
 // render optimistic results or retry a stale correction against a later shot.
 // A competing rematch vote is safe to re-evaluate within the same round.
-async function changeGame(code, slot, change, vote = false) {
+function seriesDone(game, settings) {
+  return !settings.bestOf || game.gameOver?.reason === "Desconexión del rival" ||
+    (game.series?.p1 ?? 0) >= Math.ceil(settings.bestOf / 2) ||
+    (game.series?.p2 ?? 0) >= Math.ceil(settings.bestOf / 2);
+}
+
+async function changeGame(code, slot, change, vote = false, expected = null) {
   checkSlot(slot);
   const session = sessions.get(normalizeCode(code));
   if (session?.slot !== slot || auth.currentUser?.uid !== session.uid) {
@@ -353,11 +386,28 @@ async function changeGame(code, slot, change, vote = false) {
     // An initial callback can receive null when the SDK cache is empty.
     const game = current ?? initial;
     if (game.round !== initial.round || (!vote && game.seq !== initial.seq)) return;
-    return change(game, game.seq + 1);
+    if (expected && (game.round !== expected.round || game.seq !== expected.seq)) return;
+    const result = change(game, game.seq + 1);
+    if (!result) return result;
+    const settings = settingsByRoom.get(normalizeCode(code)) ?? {};
+    if (settings.bestOf && !game.gameOver && result.gameOver) {
+      const winner = result.gameOver.winner;
+      result.series = { ...game.series, [winner]: game.series[winner] + 1 };
+    }
+    if (settings.turnSeconds) {
+      const expiry = !game.shot && result.foul?.reason === "Tiempo agotado" &&
+        result.foul.ts === result.seq && result.turn !== game.turn;
+      if (result.round !== game.round || (game.shot && !result.shot) || expiry) {
+        result.turnAt = serverTimestamp();
+      } else if (game.turnAt != null) {
+        result.turnAt = game.turnAt;
+      }
+    }
+    return result;
   }, { applyLocally: false });
   if (!result.committed && !vote) {
     const error = new Error("La jugada ya no es válida.");
-    if (result.snapshot?.val()) error.code = "billar/stale-move";
+    if (result.snapshot?.val() || (expected && (initial.round !== expected.round || initial.seq !== expected.seq))) error.code = "billar/stale-move";
     throw error;
   }
 }
@@ -404,6 +454,47 @@ export function sendCorrection(code, playerId, balls, nextTurn, extra = {}) {
   });
 }
 
+export function claimTurnTimeout(code, playerId, expected) {
+  return changeGame(code, playerId, (game, seq) => {
+    const settings = settingsByRoom.get(normalizeCode(code)) ?? {};
+    if (!settings.turnSeconds || game.shot || game.gameOver) return;
+    const fresh = game.correction?.balls ??
+      createRack(decodeRack(game)).balls.map(({ x, y, potted }) => ({ x, y, potted }));
+    return {
+      ...game, seq, turn: other(game.turn),
+      correction: { balls: fresh, by: game.turn, ballInHand: true, ts: seq },
+      foul: { by: game.turn, reason: "Tiempo agotado", ts: seq },
+    };
+  }, false, expected);
+}
+
+export function advanceSeries(code, playerId, expected) {
+  return changeGame(code, playerId, (game, seq) => {
+    const settings = settingsByRoom.get(normalizeCode(code)) ?? {};
+    if (!game.gameOver || seriesDone(game, settings)) return;
+    return { ...freshGame(game.round + 1, seq, game.scores), series: { ...game.series } };
+  }, false, expected);
+}
+
+export async function sendHeartbeat(code, playerId, previousMs = null) {
+  checkSlot(playerId);
+  const room = normalizeCode(code);
+  const session = sessions.get(room);
+  if (session?.slot !== playerId || auth.currentUser?.uid !== session.uid) {
+    throw new Error("Vuelve a entrar en la sala.");
+  }
+  const heartbeat = child(roomRef(room), "players/" + playerId + "/heartbeat");
+  const started = performance.now();
+  await set(heartbeat, previousMs == null ? { ts: serverTimestamp() } :
+    { ts: serverTimestamp(), ms: previousMs });
+  const ms = Math.max(0, Math.min(60000, Math.round(performance.now() - started)));
+  if (previousMs == null && sessions.get(room) === session) {
+    // Publish the first measurement without waiting another interval.
+    await set(child(heartbeat, "ms"), ms);
+  }
+  return ms;
+}
+
 export function claimTimeout(code, playerId) {
   return changeGame(code, playerId, (game, seq) => {
     if (!game.gameOver) return finished(game, seq, playerId, "Desconexión del rival");
@@ -413,7 +504,13 @@ export function claimTimeout(code, playerId) {
 export function requestRematch(code, playerId) {
   return changeGame(code, playerId, (game, seq) => {
     if (!game.gameOver || game.rematch?.[playerId]) return;
-    if (game.rematch?.[other(playerId)]) return freshGame(game.round + 1, seq, game.scores);
+    const settings = settingsByRoom.get(normalizeCode(code)) ?? {};
+    if (!seriesDone(game, settings)) return;
+    if (game.rematch?.[other(playerId)]) {
+      const fresh = freshGame(game.round + 1, seq, game.scores);
+      if (settings.bestOf) fresh.series = { p1: 0, p2: 0 };
+      return fresh;
+    }
     return { ...game, seq, rematch: { [playerId]: true } };
   }, true);
 }

@@ -225,6 +225,12 @@ export function playAlert() {
   tone(c, t + 0.11, { freq: 587.33, type: "triangle", duration: 0.2, volume: 0.1 });
 }
 
+export function playTimerWarning() {
+  const c = ready("timerWarning", 0.08);
+  if (!c) return;
+  tone(c, c.currentTime, { freq: 660, type: "sine", duration: 0.07, volume: 0.035 });
+}
+
 export function playUi() {
   const c = ready("ui", 0.05);
   if (!c) return;
