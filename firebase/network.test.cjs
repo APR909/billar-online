@@ -997,6 +997,10 @@ test("rules restrict room settings, timer expiry, series scores and heartbeats",
     foul: { by: "p2", reason: "Tiempo agotado", ts: latest.seq + 1 },
   }));
 
+  // Expired turns reject cue placement until the timeout is resolved.
+  await assert.rejects(m.b.net.sendCorrection(m.code, "p2", initialBalls, "p2", { ballInHand: false }));
+  await m.setAdmin("game/turnAt", Date.now());
+
   // p2 places the cue and finishes a game; check direct series validation afterward.
   await m.b.net.sendCorrection(m.code, "p2", initialBalls, "p2", { ballInHand: false });
   await m.b.net.sendShot(m.code, "p2", 30, 20);
@@ -1039,4 +1043,60 @@ test("rules restrict room settings, timer expiry, series scores and heartbeats",
   assert.equal((await m.read()).players.p1.heartbeat.ms, 45);
   assert.equal(typeof nextMs, "number");
   await m.a.net.leaveRoom(m.code, "p1");
+});
+
+test("expired turns reject shots and reconnecting preserves remaining turn time", async () => {
+  const m = await match("reconnect-timer", { turnSeconds: 30 });
+  const { a, b, code } = m;
+  const A = m.raw("reconnect-timer-a");
+
+  await m.setAdmin("players/p2/joinedAt", Date.now() - 31000);
+  let room = await m.read();
+  await assertFails(A.child("game").set({
+    ...room.game, seq: room.game.seq + 1,
+    shot: { by: "p1", vx: 30, vy: 20, ts: room.game.seq + 1 },
+  }));
+  await assert.rejects(a.net.sendShot(code, "p1", 30, 20));
+
+  // Start a turn, consume 10 seconds, then disconnect for 25 seconds.
+  const now = Date.now();
+  await m.setAdmin("game/turnAt", now - 35000);
+  b.db.goOffline();
+  await until(async () => !(await m.read()).players.p2.presence.connections);
+  await m.setAdmin("players/p2/presence/disconnectedAt", now - 25000);
+  b.db.goOnline();
+  await until(async () => {
+    const r = await m.read();
+    return r.players.p2.presence.connections && r.game.resumed?.p2 != null;
+  });
+  room = await m.read();
+  const pause = room.players.p2.presence.pause;
+  assert.equal(pause.from, now - 25000);
+  assert.equal(room.game.resumed.p2, pause.at);
+  assert.equal(room.game.turnAt, now - 35000 + pause.at - pause.from);
+  const remaining = room.game.turnAt + 30000 - Date.now();
+  assert.ok(remaining > 15000 && remaining <= 20000, "remaining: " + remaining);
+
+  await Promise.all([
+    a.net.resumeTurnTimers(code, "p1"),
+    b.net.resumeTurnTimers(code, "p2"),
+  ]);
+  assert.equal((await m.read()).game.seq, room.game.seq);
+
+  // A reconnect cannot grant an arbitrary amount of extra time.
+  await assertFails(A.child("game").set({
+    ...room.game, seq: room.game.seq + 1, turnAt: room.game.turnAt + 10000,
+  }));
+
+  // The restored time can be used, and a later expiry still resolves once.
+  await a.net.sendShot(code, "p1", 30, 20);
+  await a.net.sendCorrection(code, "p1", balls, "p1", { ballInHand: false });
+  room = await m.read();
+  assert.equal(room.game.shot, undefined);
+  await m.setAdmin("game/turnAt", Date.now() - 31000);
+  room = await m.read();
+  await assert.rejects(a.net.sendShot(code, "p1", 30, 20));
+  await b.net.claimTurnTimeout(code, "p2", { round: room.game.round, seq: room.game.seq });
+  assert.equal((await m.read()).game.turn, "p2");
+  await a.net.leaveRoom(code, "p1");
 });

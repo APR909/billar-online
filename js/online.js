@@ -148,8 +148,18 @@ export function initOnline(ui) {
     const room = active?.room;
     const limit = room?.settings?.turnSeconds;
     if (!limit || room.status !== "playing" || room.gameOver) return null;
-    const start = room.turnAt ?? room.players.p2?.joinedAt;
+    let start = room.turnAt ?? room.players.p2?.joinedAt;
     if (start == null) return null;
+    let pending = false;
+    if (!room.shot) {
+      for (const slot of ["p1", "p2"]) {
+        const pause = room.players[slot]?.pause;
+        if (pause && room.resumed?.[slot] !== pause.at && pause.at > start) {
+          start += Math.max(0, pause.at - Math.max(start, pause.from));
+          pending = true;
+        }
+      }
+    }
     let time = now();
     let paused = Boolean(room.shot) || !active.connected;
     for (const p of Object.values(room.players)) {
@@ -159,7 +169,7 @@ export function initOnline(ui) {
       }
     }
     const ms = Math.max(0, start + limit * 1000 - time);
-    return { ms, seconds: Math.ceil(ms / 1000), paused, moving: Boolean(room.shot), turn: room.turn, limit };
+    return { ms, seconds: Math.ceil(ms / 1000), paused: paused || pending, moving: Boolean(room.shot), turn: room.turn, limit };
   }
 
   function scheduleHeartbeat(active, delay) {
@@ -178,15 +188,14 @@ export function initOnline(ui) {
           } else {
             active.latency = await net.sendHeartbeat(active.code, active.playerId,
               active.latency ?? mine?.ms ?? null);
+            active.heartbeatFailures = 0;
           }
         }
       } catch (error) {
-        console.warn(error);
-        // Older deployed rules do not allow heartbeats; gameplay can continue.
-        if (error?.code === "PERMISSION_DENIED" || /permission.?denied/i.test(error?.message || "")) {
-          active.heartbeatStopped = true;
-          return;
-        }
+        if (!active.heartbeatFailures) console.warn(error);
+        // Keep trying less often; a denial can be a transient rate limit or older rules.
+        active.heartbeatFailures = (active.heartbeatFailures || 0) + 1;
+        next = Math.min(60000, HEARTBEAT_MS * (2 ** Math.min(active.heartbeatFailures, 3)));
       }
       active.heartbeatBusy = false;
       if (session === active) scheduleHeartbeat(active, next);
@@ -224,6 +233,18 @@ export function initOnline(ui) {
   }
 
   function checkTurn(active) {
+    const current = active.room;
+    if (current && !active.spectator && active.connected && current.settings?.turnSeconds &&
+        !current.gameOver && !current.shot && current.players[active.playerId]?.online &&
+        !active.resumeBusy && (!active.resumeRetryAt || Date.now() >= active.resumeRetryAt)) {
+      const start = current.turnAt ?? current.players.p2?.joinedAt;
+      if (start != null && net.pendingPause?.(current, current.players, start)) {
+        active.resumeBusy = true;
+        net.resumeTurnTimers(active.code, active.playerId)
+          .catch(error => { console.warn(error); active.resumeRetryAt = Date.now() + 3000; })
+          .finally(() => { active.resumeBusy = false; });
+      }
+    }
     const info = turnInfo(active);
     if (!info) {
       active.lastTurnDisplay = null;
@@ -685,8 +706,10 @@ export function initOnline(ui) {
       return (nickname(me) || "Tú") + " " + (scores?.[me] || 0) + " · " + (nickname(other) || "Rival") + " " + (scores?.[other] || 0);
     },
     canAct() {
+      const timer = turnInfo(session);
       return session && !session.spectator && !session.pending && !status() && !session.room.shot &&
-        !session.room.gameOver && session.room.turn === session.playerId;
+        !session.room.gameOver && session.room.turn === session.playerId &&
+        (!timer || (timer.ms > 0 && !timer.paused));
     },
     shoot: (vx, vy) => write((code, id) => net.sendShot(code, id, vx, vy), true),
     place: positions => write(async (code, id) => {

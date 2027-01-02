@@ -84,6 +84,17 @@ function player(me, other) {
       ".validate": all(required("disconnectedAt"),
         any(`${next("disconnectedAt")} == now`, same("disconnectedAt"))),
       disconnectedAt: {},
+      pause: {
+        ".validate": all(required("from", "at"), any(
+          all("data.exists()", same("from", "at")),
+          all("!data.parent().child('connections').exists()",
+            next("from") + " == data.parent().child('disconnectedAt').val()",
+            next("at") + " == now",
+            "data.parent().parent().parent().parent().child('settings/turnSeconds').exists()"))),
+        from: { ".validate": "newData.isNumber()" },
+        at: { ".validate": "newData.isNumber()" },
+        ...known,
+      },
       connections: {
         ".validate": "newData.hasChildren()",
         "$connection": { ".validate": all(pushKey("$connection"), "newData.val() == true") },
@@ -140,13 +151,37 @@ const timed = roomSetting("turnSeconds") + ".exists()";
 const isSeries = roomSetting("bestOf") + ".exists()";
 const turnLimit = "(" + roomSetting("turnSeconds") + ".val() * 1000)";
 const expiredSince = start => "(" + start + " + " + turnLimit + " <= now)";
-const turnExpired = all(timed, any(
-  all(was("turnAt"), expiredSince(old("turnAt"))),
-  all("!" + was("turnAt"), "data.parent().child('players/p2/joinedAt').exists()",
-    expiredSince("data.parent().child('players/p2/joinedAt').val()")),
-  all("!" + was("turnAt"), "!data.parent().child('players/p2/joinedAt').exists()",
-    expiredSince("data.parent().child('players/p2/presence/disconnectedAt').val()")),
-));
+const startCases = [
+  [was("turnAt"), old("turnAt")],
+  [all("!" + was("turnAt"), "data.parent().child('players/p2/joinedAt').exists()"),
+    "data.parent().child('players/p2/joinedAt').val()"],
+  [all("!" + was("turnAt"), "!data.parent().child('players/p2/joinedAt').exists()"),
+    "data.parent().child('players/p2/presence/disconnectedAt').val()"],
+];
+const pauseAt = slot => seat(slot, "presence/pause/at") + ".val()";
+const pauseFrom = slot => seat(slot, "presence/pause/from") + ".val()";
+const pendingPause = (slot, start) => all(
+  timed, seat(slot, "presence/pause") + ".exists()",
+  pauseAt(slot) + " != " + old("resumed/" + slot),
+  pauseAt(slot) + " > " + start,
+);
+const baseExpired = all(timed, any(...startCases.map(([cond, start]) => all(cond, expiredSince(start)))));
+const pendingPauses = any(...startCases.flatMap(([cond, start]) =>
+  slots.map(slot => all(cond, pendingPause(slot, start)))));
+const turnExpired = all(baseExpired, "!" + pendingPauses);
+const resumeTurn = all(timed, "!" + was("gameOver"), absent("gameOver", "shot", "rematch"), "!" + was("shot"),
+  same("round", "turn", "rackOrder", "groups/p1", "groups/p2", "series/p1", "series/p2",
+    "correction/ts", "correction/by", "correction/ballInHand", "foul/ts", "foul/by", "foul/reason"),
+  any(...slots.flatMap(slot => startCases.map(([cond, start]) => all(
+    cond, pendingPause(slot, start),
+    next("resumed/" + slot) + " == " + pauseAt(slot),
+    same("resumed/" + (slot === "p1" ? "p2" : "p1")),
+    any(
+      all(pauseFrom(slot) + " >= " + start,
+        next("turnAt") + " == (" + start + " + " + pauseAt(slot) + " - " + pauseFrom(slot) + ")"),
+      all(pauseFrom(slot) + " < " + start, next("turnAt") + " == " + pauseAt(slot))),
+  )))),
+);
 const turnTimeout = all(
   turnExpired, "!" + was("shot"), online("p1"), online("p2"),
   absent("shot", "gameOver", "rematch"), same("round", "groups/p1"),
@@ -198,6 +233,7 @@ const existingTimerRule = any(
       all(next("round") + " == " + old("round"), any(
         all(was("shot"), absent("shot"), next("turnAt") + " == now"),
         all(turnTimeout, next("turnAt") + " == now"),
+        resumeTurn,
         all("!" + was("shot"), same("turnAt"),
           // Only cue placement preserves the current turn's clock.
           any(all(has("correction"), next("correction/ballInHand") + " == false",
@@ -217,8 +253,11 @@ const timeout = all(
   eitherSeat((me, opponent) => all(actor(me), `${next("gameOver/winner")} == '${me}'`,
     `!${online(opponent)}`, `${seat(opponent, "presence/disconnectedAt")}.val() + 60000 <= now`)),
 );
+const withinTime = any("!" + timed, "!" + baseExpired);
 const play = all(`!${was("gameOver")}`, absent("rematch"), same("round"),
-  any(all(myTurn, any(startShot, correct)), timeout, turnTimeout));
+  any(all(myTurn, any(
+    all(withinTime, any(startShot, all(correct, placeCue))),
+    all(correct, settle))), timeout, turnTimeout, resumeTurn));
 const firstVote = all(
   `!${was("rematch")}`, unaltered, same("round", "gameOver/ts", "gameOver/winner", "gameOver/reason"),
   absent("shot", "foul"),
@@ -235,7 +274,7 @@ const scores = slots.map(slot => any(
   all(point(slot), `${next(`scores/${slot}`)} == ${old(`scores/${slot}`)} + 1`),
   all(`!${point(slot)}`, same(`scores/${slot}`)),
 ));
-const create = all("!data.exists()", noEvents, `${next("round")} == 1`, `${next("turn")} == 'p1'`,
+const create = all("!data.exists()", noEvents, absent("resumed"), `${next("round")} == 1`, `${next("turn")} == 'p1'`,
   `${next("seq")} == 0`, `${next("scores/p1")} == 0`, `${next("scores/p2")} == 0`);
 const endTransition = any(
   all(any("!" + isSeries, oldSeriesDone), any(firstVote, rematch)),
@@ -249,7 +288,8 @@ const timerRule = any(
   all("!data.exists()", absent("turnAt")),
   all("data.exists()", existingTimerRule));
 
-const advance = all("data.exists()", `${next("seq")} == ${old("seq")} + 1`, ...scores,
+const resumeMarkers = any("!data.exists()", same("resumed/p1", "resumed/p2"), resumeTurn);
+const advance = all("data.exists()", resumeMarkers, `${next("seq")} == ${old("seq")} + 1`, ...scores,
   any(play, all(was("gameOver"), endTransition)), seriesRule, timerRule);
 
 const canonicalRack = "CANONICAL_INITIAL_RACK";
@@ -320,6 +360,12 @@ const game = {
   },
   rematch: fields("p1", "p2"),
   turnAt: { ".validate": "newData.isNumber()" },
+  resumed: {
+    ".validate": "newData.parent().parent().child('settings/turnSeconds').exists()",
+    p1: { ".validate": "newData.isNumber()" },
+    p2: { ".validate": "newData.isNumber()" },
+    ...known,
+  },
   series: {
     ".validate": required("p1", "p2"),
     p1: { ".validate": all("newData.isNumber()", "newData.val() % 1 == 0", "newData.val() >= 0", "newData.val() <= 3") },

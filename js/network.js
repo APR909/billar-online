@@ -85,6 +85,7 @@ function roomView({ game, players, settings }) {
     if (nickname) seats[slot].nickname = nickname;
     if (reaction) seats[slot].reaction = reaction;
     if (heartbeat) seats[slot].heartbeat = heartbeat;
+    if (presence.pause) seats[slot].pause = presence.pause;
     if (joinedAt) seats[slot].joinedAt = joinedAt;
     else if (slot === "p2") seats[slot].joinedAt = presence.disconnectedAt;
     if (!presence.connections) seats[slot].disconnectedAt = presence.disconnectedAt;
@@ -124,10 +125,29 @@ async function startPresence(code, slot, uid) {
           [`connections/${key}`]: null, disconnectedAt: serverTimestamp(),
         });
         if (attempt !== generation) return;
-        const connection = child(presence, `connections/${key}`);
-        await set(connection, true);
+        const connection = child(presence, "connections/" + key);
+        let resumedPause = false;
+        if (settingsByRoom.get(normalizeCode(code))?.turnSeconds) {
+          const room = (await get(roomRef(code))).val();
+          const own = room?.players?.[slot]?.presence;
+          if (attempt !== generation) return;
+          const initialGuest = slot === "p2" && own && room?.players?.p2?.joinedAt != null &&
+            own.disconnectedAt <= room.players.p2.joinedAt && !own.pause;
+          if (room?.players?.p2 && own && !own.connections && !room.game?.gameOver && !initialGuest) {
+            resumedPause = true;
+            await update(presence, {
+              ["connections/" + key]: true,
+              pause: { from: own.disconnectedAt, at: serverTimestamp() },
+            });
+          }
+        }
+        if (!resumedPause) await set(connection, true);
         if (attempt === generation) {
           session.connection = key;
+          if (resumedPause) {
+            try { await resumeTurnTimers(code, slot); }
+            catch (error) { console.warn(error); }
+          }
           resolve();
         }
         // A write sent before a drop can be acknowledged/replayed after
@@ -373,6 +393,17 @@ function seriesDone(game, settings) {
     (game.series?.p2 ?? 0) >= Math.ceil(settings.bestOf / 2);
 }
 
+export function pendingPause(game, players, start = game.turnAt) {
+  if (start == null || !game || game.gameOver) return null;
+  for (const slot of ["p1", "p2"]) {
+    const pause = players?.[slot]?.pause ?? players?.[slot]?.presence?.pause;
+    if (pause && game.resumed?.[slot] !== pause.at && pause.at > start) {
+      return { slot, ...pause };
+    }
+  }
+  return null;
+}
+
 async function changeGame(code, slot, change, vote = false, expected = null) {
   checkSlot(slot);
   const session = sessions.get(normalizeCode(code));
@@ -389,6 +420,7 @@ async function changeGame(code, slot, change, vote = false, expected = null) {
     if (expected && (game.round !== expected.round || game.seq !== expected.seq)) return;
     const result = change(game, game.seq + 1);
     if (!result) return result;
+    if (game.resumed && !result.resumed) result.resumed = { ...game.resumed };
     const settings = settingsByRoom.get(normalizeCode(code)) ?? {};
     if (settings.bestOf && !game.gameOver && result.gameOver) {
       const winner = result.gameOver.winner;
@@ -399,6 +431,9 @@ async function changeGame(code, slot, change, vote = false, expected = null) {
         result.foul.ts === result.seq && result.turn !== game.turn;
       if (result.round !== game.round || (game.shot && !result.shot) || expiry) {
         result.turnAt = serverTimestamp();
+      } else if (result.resumed && (result.resumed.p1 !== game.resumed?.p1 ||
+          result.resumed.p2 !== game.resumed?.p2)) {
+        // Reconnection adds back the time during which play was paused.
       } else if (game.turnAt != null) {
         result.turnAt = game.turnAt;
       }
@@ -452,6 +487,32 @@ export function sendCorrection(code, playerId, balls, nextTurn, extra = {}) {
         (extra.scoreValue != null && extra.scoreValue !== end.scores[winner])) return;
     return end;
   });
+}
+
+export async function resumeTurnTimers(raw, playerId) {
+  const code = normalizeCode(raw);
+  if (!settingsByRoom.get(code)?.turnSeconds) return;
+  for (let i = 0; i < 2; i++) {
+    const room = await readRoom(code);
+    const game = room.game;
+    if (!game || game.gameOver) return;
+    const start = game.turnAt ?? room.players.p2?.joinedAt ?? room.players.p2?.presence?.disconnectedAt;
+    const pause = pendingPause(game, room.players, start);
+    if (!pause) return;
+    // The moving balls will settle into a new turn after this pause.
+    if (game.shot) return;
+    try {
+      await changeGame(code, playerId, (current, seq) => ({
+        ...current, seq,
+        turnAt: start + Math.max(0, pause.at - Math.max(start, pause.from)),
+        resumed: { ...current.resumed, [pause.slot]: pause.at },
+      }), false, { round: game.round, seq: game.seq });
+    } catch (error) {
+      if (error?.code !== "billar/stale-move" && !/permission.?denied/i.test(String(error?.code) + " " + String(error?.message))) throw error;
+      // Another client may have applied the pause first.
+      if (i === 1) throw error;
+    }
+  }
 }
 
 export function claimTurnTimeout(code, playerId, expected) {
