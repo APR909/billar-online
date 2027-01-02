@@ -118,7 +118,7 @@ function updateStatus() {
   if (timer) {
     const who = timer.turn === me ? "Tú" : player(timer.turn);
     el("turnTimer").textContent = timer.moving ? "Tiempo en pausa · bolas en movimiento" :
-      timer.paused ? who + " · " + timer.seconds + " s · en pausa" : who + " · " + timer.seconds + " s";
+      who + " · " + timer.seconds + " s";
     el("turnTimer").classList.toggle("warning", !timer.paused && timer.seconds <= 10);
   }
   if (remote && !gameOver && online.nickname(turn)) {
