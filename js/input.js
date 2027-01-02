@@ -15,6 +15,7 @@ export function createInput(canvas, getCueBall, canShoot, onShoot, invalidate = 
   const state = {
     // The aiming pose stays active while a touch shot awaits confirmation.
     get dragging() { return pointer !== null || state.aim !== null; },
+    get charging() { return pointer !== null && !touch; },
     aim: null,
     power: 0,
     reset,

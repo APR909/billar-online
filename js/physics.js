@@ -81,25 +81,25 @@ function resolveWalls(b, onCollision) {
     const speed = Math.abs(b.vx);
     b.x = left;
     b.vx = -b.vx * WALL_RESTITUTION;
-    if (onCollision && speed > COLLISION_SOUND_MIN_SPEED) onCollision("cushion", speed);
+    if (onCollision && speed > COLLISION_SOUND_MIN_SPEED) onCollision("cushion", speed, b);
   }
   if (b.x > right) {
     const speed = Math.abs(b.vx);
     b.x = right;
     b.vx = -b.vx * WALL_RESTITUTION;
-    if (onCollision && speed > COLLISION_SOUND_MIN_SPEED) onCollision("cushion", speed);
+    if (onCollision && speed > COLLISION_SOUND_MIN_SPEED) onCollision("cushion", speed, b);
   }
   if (b.y < top) {
     const speed = Math.abs(b.vy);
     b.y = top;
     b.vy = -b.vy * WALL_RESTITUTION;
-    if (onCollision && speed > COLLISION_SOUND_MIN_SPEED) onCollision("cushion", speed);
+    if (onCollision && speed > COLLISION_SOUND_MIN_SPEED) onCollision("cushion", speed, b);
   }
   if (b.y > bottom) {
     const speed = Math.abs(b.vy);
     b.y = bottom;
     b.vy = -b.vy * WALL_RESTITUTION;
-    if (onCollision && speed > COLLISION_SOUND_MIN_SPEED) onCollision("cushion", speed);
+    if (onCollision && speed > COLLISION_SOUND_MIN_SPEED) onCollision("cushion", speed, b);
   }
 }
 
