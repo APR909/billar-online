@@ -1,13 +1,16 @@
 // ============================================================
 // SOUND EFFECTS — synthesized live with the Web Audio API.
 // No audio files to host/license: every sound below is a short
-// burst of filtered noise and/or a sine "thump", shaped with a
+// burst of filtered noise and/or an oscillator, shaped with a
 // fast decay envelope. Volume/pitch scale with impact speed so
 // soft touches stay quiet and hard hits punch through.
 //
 // Browsers block audio until a user gesture — getCtx() lazily
 // creates/resumes the context, so just calling any play*()
 // function from a click/pointer handler is enough.
+//
+// Throttling: at most MAX_VOICES sounds overlap, and collision
+// sounds are limited per animation frame, keeping the loudest.
 // ============================================================
 
 let ctx = null;
@@ -17,90 +20,262 @@ function getCtx() {
   return ctx;
 }
 
-/** Short filtered noise burst — the "click" of hard resin/plastic contact. */
-function noiseClick({ freq = 2000, q = 3, duration = 0.04, volume = 0.4 } = {}) {
-  const c = getCtx();
-  const now = c.currentTime;
-  const size = Math.max(1, Math.floor(c.sampleRate * duration));
-  const buffer = c.createBuffer(1, size, c.sampleRate);
-  const data = buffer.getChannelData(0);
-  for (let i = 0; i < size; i++) data[i] = Math.random() * 2 - 1;
+const SFX_KEY = "billar-sfx";
+const MAX_VOICES = 8;
+const MAX_HITS_PER_FRAME = 3;
+let sfxMuted = false;
+try { sfxMuted = localStorage.getItem(SFX_KEY) === "off"; } catch {}
+let sfxGain = null;
+const voices = []; // end times of playing sounds
+const pendingHits = [];
+let hitFlush = 0;
+const sfxCounts = {};
 
+/** Pure limiter, exported for tests. */
+export function createVoiceLimiter(maxVoices = MAX_VOICES, maxHits = MAX_HITS_PER_FRAME) {
+  let ends = [];
+  return {
+    claim(now, duration) {
+      ends = ends.filter(end => end > now);
+      if (ends.length >= maxVoices) return false;
+      ends.push(now + duration);
+      return true;
+    },
+    pickHits(hits) {
+      return hits.slice().sort((a, b) => b.speed - a.speed).slice(0, maxHits);
+    },
+    active(now) {
+      ends = ends.filter(end => end > now);
+      return ends.length;
+    },
+  };
+}
+
+function claimVoice(duration) {
+  const now = ctx.currentTime;
+  for (let i = voices.length - 1; i >= 0; i--) if (voices[i] <= now) voices.splice(i, 1);
+  if (voices.length >= MAX_VOICES) return false;
+  voices.push(now + duration);
+  return true;
+}
+
+function sfxOut() {
+  const c = getCtx();
+  if (!sfxGain) {
+    sfxGain = c.createGain();
+    sfxGain.gain.value = sfxMuted ? 0 : 0.9;
+    sfxGain.connect(c.destination);
+  }
+  return sfxGain;
+}
+
+function count(name) {
+  sfxCounts[name] = (sfxCounts[name] || 0) + 1;
+}
+
+function noiseSource(c, duration) {
   const src = c.createBufferSource();
-  src.buffer = buffer;
+  src.buffer = getNoise(c);
+  src.loop = true;
+  src.loopEnd = 1;
+  return src;
+}
 
+function envGain(c, t, peak, duration, attack = 0.002) {
+  const gain = c.createGain();
+  gain.gain.setValueAtTime(0.0001, t);
+  gain.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), t + attack);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + duration);
+  return gain;
+}
+
+/** Filtered noise burst. */
+function noiseHit(c, t, { freq, q = 2, type = "bandpass", duration, volume, endFreq }) {
+  const src = noiseSource(c, duration);
   const filter = c.createBiquadFilter();
-  filter.type = "bandpass";
-  filter.frequency.value = freq;
+  filter.type = type;
+  filter.frequency.setValueAtTime(freq, t);
+  if (endFreq) filter.frequency.exponentialRampToValueAtTime(endFreq, t + duration);
   filter.Q.value = q;
-
-  const gain = c.createGain();
-  gain.gain.setValueAtTime(volume, now);
-  gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
-
-  src.connect(filter).connect(gain).connect(c.destination);
-  src.start(now);
-  src.stop(now + duration);
+  const gain = envGain(c, t, volume, duration);
+  src.connect(filter).connect(gain).connect(sfxOut());
+  src.start(t);
+  src.stop(t + duration + 0.02);
 }
 
-/** Low sine "thump" for weight/body under a click. */
-function thump({ freq = 150, duration = 0.08, volume = 0.3 } = {}) {
-  const c = getCtx();
-  const now = c.currentTime;
+/** Oscillator with optional pitch drop. */
+function tone(c, t, { freq, endFreq, type = "sine", duration, volume, attack = 0.003, detune = 0 }) {
   const osc = c.createOscillator();
-  osc.type = "sine";
-  osc.frequency.setValueAtTime(freq, now);
-  osc.frequency.exponentialRampToValueAtTime(freq * 0.6, now + duration);
-
-  const gain = c.createGain();
-  gain.gain.setValueAtTime(volume, now);
-  gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
-
-  osc.connect(gain).connect(c.destination);
-  osc.start(now);
-  osc.stop(now + duration);
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, t);
+  if (endFreq) osc.frequency.exponentialRampToValueAtTime(endFreq, t + duration);
+  if (detune) osc.detune.setValueAtTime(detune, t);
+  const gain = envGain(c, t, volume, duration, attack);
+  osc.connect(gain).connect(sfxOut());
+  osc.start(t);
+  osc.stop(t + duration + 0.02);
 }
 
-/** Cue tip striking the cue ball. power: 0..1 (drag distance / max). */
-export function playStrike(power = 1) {
-  noiseClick({ freq: 1800, q: 2.2, duration: 0.035, volume: 0.22 + power * 0.28 });
-  thump({ freq: 120, duration: 0.06, volume: 0.12 + power * 0.18 });
-}
-
-/** Ball-on-ball contact. impactSpeed roughly 0..900 px/s. */
-export function playBallHit(impactSpeed = 300) {
-  const t = Math.min(1, impactSpeed / 700);
-  if (t < 0.04) return; // inaudible graze, skip
-  noiseClick({ freq: 3000 + t * 800, q: 4, duration: 0.03, volume: 0.12 + t * 0.38 });
-}
-
-/** Ball bouncing off a cushion. */
-export function playCushionHit(impactSpeed = 200) {
-  const t = Math.min(1, impactSpeed / 700);
-  if (t < 0.04) return;
-  noiseClick({ freq: 850, q: 1.4, duration: 0.05, volume: 0.08 + t * 0.22 });
-  thump({ freq: 90, duration: 0.07, volume: 0.06 + t * 0.12 });
-}
-
-/** A ball drops into a pocket — physical thud plus a small rewarding chime. */
-export function playPot() {
+function ready(name, duration) {
+  if (sfxMuted) return null;
   const c = getCtx();
-  const now = c.currentTime;
-  thump({ freq: 220, duration: 0.18, volume: 0.32 });
+  if (!claimVoice(duration)) return null;
+  count(name);
+  return c;
+}
 
-  [660, 880].forEach((freq, i) => {
+/** Cue tip striking the cue ball. power: 0..1. */
+export function playStrike(power = 1) {
+  const c = ready("strike", 0.12);
+  if (!c) return;
+  const t = c.currentTime;
+  noiseHit(c, t, { freq: 1500 + power * 900, q: 2.2, duration: 0.035, volume: 0.2 + power * 0.3 });
+  tone(c, t, { freq: 130 + power * 30, endFreq: 70, duration: 0.07 + power * 0.04, volume: 0.12 + power * 0.22 });
+}
+
+function playHit(kind, speed) {
+  const t0 = Math.min(1, speed / 700);
+  if (t0 < 0.04) return;
+  if (kind === "ball") {
+    const c = ready("ball", 0.05);
+    if (!c) return;
+    const t = c.currentTime;
+    noiseHit(c, t, { freq: 2800 + t0 * 1200, q: 4.5, duration: 0.028, volume: 0.1 + t0 * 0.4 });
+    if (t0 > 0.5) tone(c, t, { freq: 1900, endFreq: 1500, duration: 0.03, volume: 0.05 * t0 });
+  } else {
+    const c = ready("cushion", 0.09);
+    if (!c) return;
+    const t = c.currentTime;
+    noiseHit(c, t, { freq: 700, q: 1.2, type: "lowpass", duration: 0.05, volume: 0.08 + t0 * 0.22 });
+    tone(c, t, { freq: 95, endFreq: 55, duration: 0.08, volume: 0.06 + t0 * 0.14 });
+  }
+}
+
+/** Queue a collision; the loudest few of this frame are played together. */
+export function queueHit(kind, speed) {
+  if (sfxMuted) return;
+  pendingHits.push({ kind, speed });
+  if (!hitFlush) hitFlush = requestAnimationFrame(flushHits);
+}
+
+function flushHits() {
+  hitFlush = 0;
+  const hits = pendingHits.splice(0);
+  hits.sort((a, b) => b.speed - a.speed);
+  for (const hit of hits.slice(0, MAX_HITS_PER_FRAME)) playHit(hit.kind, hit.speed);
+}
+
+export function playBallHit(speed = 300) { queueHit("ball", speed); }
+export function playCushionHit(speed = 200) { queueHit("cushion", speed); }
+
+/** A ball drops into a pocket: low rumble plus a short metallic knock. */
+export function playPot() {
+  const c = ready("pot", 0.45);
+  if (!c) return;
+  const t = c.currentTime;
+  tone(c, t, { freq: 150, endFreq: 48, duration: 0.32, volume: 0.34 });
+  noiseHit(c, t, { freq: 420, q: 1, type: "lowpass", duration: 0.22, volume: 0.2, endFreq: 120 });
+  tone(c, t + 0.06, { freq: 520, endFreq: 330, type: "triangle", duration: 0.16, volume: 0.08 });
+}
+
+/** Foul: a short dissonant sting. */
+export function playFoul() {
+  const c = ready("foul", 0.6);
+  if (!c) return;
+  const t = c.currentTime;
+  tone(c, t, { freq: 233, type: "sawtooth", duration: 0.5, volume: 0.12, attack: 0.01 });
+  tone(c, t, { freq: 247, type: "sawtooth", duration: 0.5, volume: 0.12, attack: 0.01 });
+  tone(c, t, { freq: 70, endFreq: 45, duration: 0.45, volume: 0.2 });
+}
+
+/** Turn change, or ball in hand for the next player. */
+export function playTurn(ballInHand = false) {
+  const c = ready(ballInHand ? "ballInHand" : "turn", 0.35);
+  if (!c) return;
+  const t = c.currentTime;
+  tone(c, t, { freq: ballInHand ? 392 : 330, type: "triangle", duration: 0.14, volume: 0.1 });
+  tone(c, t + 0.1, { freq: ballInHand ? 523 : 440, type: "triangle", duration: 0.18, volume: 0.09 });
+}
+
+function chord(c, t, notes, type, step, duration, volume) {
+  notes.forEach((freq, i) => tone(c, t + i * step, { freq, type, duration, volume, attack: 0.01 }));
+}
+
+export function playWin() {
+  const c = ready("win", 1.6);
+  if (!c) return;
+  const t = c.currentTime;
+  chord(c, t, [82.41, 123.47, 164.81, 246.94], "sawtooth", 0.11, 0.9, 0.09);
+  tone(c, t, { freq: 60, endFreq: 40, duration: 1.2, volume: 0.3 });
+}
+
+export function playLose() {
+  const c = ready("lose", 1.6);
+  if (!c) return;
+  const t = c.currentTime;
+  chord(c, t, [110, 103.83, 82.41], "triangle", 0.22, 0.8, 0.14);
+  tone(c, t, { freq: 55, endFreq: 32, duration: 1.3, volume: 0.26 });
+}
+
+export function playUi() {
+  const c = ready("ui", 0.05);
+  if (!c) return;
+  noiseHit(c, c.currentTime, { freq: 2400, q: 3, duration: 0.025, volume: 0.08 });
+}
+
+// One sustained voice while the mouse button charges the shot.
+let charge = null;
+export function setCharge(power) {
+  if (power == null || sfxMuted) {
+    if (charge) {
+      const { osc, gain, c } = charge;
+      charge = null;
+      gain.gain.cancelScheduledValues(c.currentTime);
+      gain.gain.setTargetAtTime(0.0001, c.currentTime, 0.03);
+      osc.stop(c.currentTime + 0.15);
+    }
+    return;
+  }
+  const c = getCtx();
+  if (!charge) {
+    if (!claimVoice(0.2)) return;
     const osc = c.createOscillator();
-    osc.type = "sine";
+    osc.type = "sawtooth";
+    const filter = c.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.value = 900;
     const gain = c.createGain();
-    const start = now + 0.05 + i * 0.07;
-    osc.frequency.setValueAtTime(freq, start);
-    gain.gain.setValueAtTime(0, start);
-    gain.gain.linearRampToValueAtTime(0.18, start + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.001, start + 0.22);
-    osc.connect(gain).connect(c.destination);
-    osc.start(start);
-    osc.stop(start + 0.25);
+    gain.gain.setValueAtTime(0.0001, c.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.035, c.currentTime + 0.05);
+    osc.connect(filter).connect(gain).connect(sfxOut());
+    osc.start();
+    charge = { osc, gain, c };
+    count("charge");
+  }
+  charge.osc.frequency.setTargetAtTime(55 + power * 110, c.currentTime, 0.04);
+  charge.gain.gain.setTargetAtTime(0.025 + power * 0.03, c.currentTime, 0.05);
+}
+
+function syncSfxButton() {
+  const btn = document.getElementById("btnSfxToggle");
+  if (!btn) return;
+  btn.textContent = sfxMuted ? "Sonido: off" : "Sonido: on";
+  btn.setAttribute("aria-pressed", String(!sfxMuted));
+}
+
+export function initSfxToggle(button) {
+  syncSfxButton();
+  button?.addEventListener("click", () => {
+    sfxMuted = !sfxMuted;
+    try { localStorage.setItem(SFX_KEY, sfxMuted ? "off" : "on"); } catch {}
+    if (sfxGain) sfxGain.gain.setTargetAtTime(sfxMuted ? 0 : 0.9, ctx.currentTime, 0.02);
+    if (sfxMuted) setCharge(null);
+    syncSfxButton();
   });
+}
+
+export function sfxStats() {
+  return { counts: { ...sfxCounts }, active: ctx ? voices.filter(end => end > ctx.currentTime).length : 0, muted: sfxMuted };
 }
 
 // ============================================================

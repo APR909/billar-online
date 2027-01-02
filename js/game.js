@@ -97,7 +97,7 @@ export class Game {
       if (!shot.first && kind === "ball" && (a.isCue || b.isCue)) {
         shot.first = groupOf(a.isCue ? b : a);
       }
-      onCollision?.(kind, speed);
+      onCollision?.(kind, speed, a, b);
     });
     if (!isSettled(this.balls)) return null;
     for (const b of this.balls) b.vx = b.vy = 0;

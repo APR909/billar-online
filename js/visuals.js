@@ -10,6 +10,12 @@ export function effectsEnabled() {
 
 export function setEffectsEnabled(on) {
   enabled = on;
+  if (!on) {
+    for (const p of pool) p.alive = false;
+    fx.foulAt = fx.shakeAt = -1e9;
+    const wrap = document.querySelector(".table-wrap");
+    if (wrap?.dataset.shake) { wrap.style.transform = ""; delete wrap.dataset.shake; }
+  }
   try { localStorage.setItem(EFFECTS_KEY, on ? "on" : "off"); } catch {}
   document.documentElement.classList.toggle("effects-off", !on);
   document.documentElement.classList.toggle("effects-reduced", matchMedia("(prefers-reduced-motion: reduce)").matches);
@@ -194,6 +200,158 @@ export function drawTableEffects(ctx, now) {
   if (on) drawBursts(ctx, now);
 }
 
+// Shared capped particle pool for sparks, flashes, trails and the win burst.
+const POOL_SIZE = 96;
+const pool = Array.from({ length: POOL_SIZE }, () => ({ alive: false }));
+let poolCursor = 0;
+const fx = { foulAt: -1e9, shakeAt: -1e9, trail: [], trailAt: 0 };
+const SPARK_HARD = 260;
+
+function reducedMotion() {
+  return document.documentElement.classList.contains("effects-reduced");
+}
+
+function spawn(kind, x, y, vx, vy, life, size) {
+  let p = null;
+  for (let i = 0; i < POOL_SIZE; i++) {
+    const candidate = pool[(poolCursor + i) % POOL_SIZE];
+    if (!candidate.alive) { p = candidate; poolCursor = (poolCursor + i + 1) % POOL_SIZE; break; }
+  }
+  if (!p) { p = pool[poolCursor]; poolCursor = (poolCursor + 1) % POOL_SIZE; }
+  Object.assign(p, { alive: true, kind, x, y, vx, vy, life, size, t: performance.now() });
+}
+
+function cosmetic() {
+  return effectsEnabled();
+}
+
+export function sparkImpact(x, y, speed) {
+  if (!cosmetic() || speed < SPARK_HARD) return;
+  const n = reducedMotion() ? 3 : Math.min(9, 3 + Math.floor(speed / 160));
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const v = 60 + Math.random() * Math.min(260, speed * 0.25);
+    spawn("spark", x, y, Math.cos(a) * v, Math.sin(a) * v, 280 + Math.random() * 180, 2.4 + Math.random() * 2.2);
+  }
+}
+
+export function cueFlash(x, y, power) {
+  if (!cosmetic()) return;
+  spawn("flash", x, y, 0, 0, 180, 18 + power * 22);
+}
+
+export function cueTrail(x, y, speed, power) {
+  if (!cosmetic() || reducedMotion() || power < 0.55 || speed < 350) return;
+  const now = performance.now();
+  if (now - fx.trailAt < 30) return;
+  fx.trailAt = now;
+  spawn("trail", x, y, 0, 0, 260, 13);
+}
+
+export function foulFlash() {
+  if (!cosmetic()) return;
+  fx.foulAt = performance.now();
+}
+
+export function winBurst(x, y) {
+  if (!cosmetic()) return;
+  flarePocket(x, y);
+  const n = reducedMotion() ? 14 : 42;
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2 + Math.random() * 0.2;
+    const v = 280 + Math.random() * 420;
+    spawn(i % 3 ? "ember" : "spark", x, y, Math.cos(a) * v, Math.sin(a) * v - 40, 800 + Math.random() * 500, 3.2 + Math.random() * 3);
+  }
+  spawn("flash", x, y, 0, 0, 420, 90);
+}
+
+export function breakShake() {
+  if (!cosmetic() || reducedMotion()) return;
+  fx.shakeAt = performance.now();
+}
+
+function poolBusy() {
+  if (pool.some(p => p.alive)) return true;
+  const now = performance.now();
+  return now - fx.foulAt < 650 || now - fx.shakeAt < 360;
+}
+
+function drawPool(ctx, now) {
+  let any = false;
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  for (const p of pool) {
+    if (!p.alive) continue;
+    const age = now - p.t;
+    if (age > p.life) { p.alive = false; continue; }
+    any = true;
+    const k = age / p.life;
+    const fade = 1 - k;
+    if (p.kind === "flash") {
+      const r = p.size * (0.5 + k);
+      const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
+      g.addColorStop(0, "rgba(255, 230, 170, " + (0.55 * fade) + ")");
+      g.addColorStop(1, "rgba(255, 90, 20, 0)");
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+      ctx.fill();
+      continue;
+    }
+    if (p.kind === "trail") {
+      ctx.fillStyle = "rgba(255, 120, 60, " + (0.22 * fade) + ")";
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size * (0.6 + 0.4 * fade), 0, Math.PI * 2);
+      ctx.fill();
+      continue;
+    }
+    const t = age / 1000;
+    const x = p.x + p.vx * t;
+    const y = p.y + p.vy * t + (p.kind === "ember" ? 90 * t * t : 0);
+    ctx.strokeStyle = p.kind === "spark" ? "rgba(255, 210, 120, " + fade + ")" : "rgba(255, 110, 40, " + (0.9 * fade) + ")";
+    if (p.kind === "spark") {
+      ctx.lineWidth = p.size * fade;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x - p.vx * 0.045, y - p.vy * 0.045);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = ctx.strokeStyle;
+      ctx.beginPath();
+      ctx.arc(x, y, p.size * fade, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+  const foulAge = now - fx.foulAt;
+  if (foulAge < 650) {
+    any = true;
+    const a = 0.72 * (1 - foulAge / 650);
+    const g = ctx.createRadialGradient(CANVAS_W / 2, CANVAS_H / 2, CANVAS_H * 0.12, CANVAS_W / 2, CANVAS_H / 2, CANVAS_W * 0.55);
+    g.addColorStop(0, "rgba(180, 0, 0, 0)");
+    g.addColorStop(1, "rgba(200, 10, 10, " + a + ")");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+  }
+  const shakeAge = now - fx.shakeAt;
+  const wrap = ctx.canvas.parentElement;
+  if (shakeAge < 320) {
+    any = true;
+    const amp = 5 * (1 - shakeAge / 320);
+    wrap.style.transform = "translate(" + (Math.sin(shakeAge * 0.09) * amp).toFixed(2) + "px," + (Math.cos(shakeAge * 0.12) * amp * 0.6).toFixed(2) + "px)";
+    wrap.dataset.shake = "1";
+  } else if (wrap.dataset.shake) {
+    wrap.style.transform = "";
+    delete wrap.dataset.shake;
+  }
+  return any;
+}
+
+export function fxStats() {
+  return { alive: pool.filter(p => p.alive).length, pool: POOL_SIZE, foulAge: Math.round(performance.now() - fx.foulAt) };
+}
+
+
 export function startTableEffects(table, isActive) {
   const layer = document.createElement("canvas");
   layer.id = "tableEffects";
@@ -202,6 +360,15 @@ export function startTableEffects(table, isActive) {
   layer.setAttribute("aria-hidden", "true");
   table.before(layer);
   const c = layer.getContext("2d");
+  // Cosmetic particles sit above the balls; the decorative layer stays behind the cloth.
+  const overlay = document.createElement("canvas");
+  overlay.id = "tableFxOverlay";
+  overlay.width = CANVAS_W;
+  overlay.height = CANVAS_H;
+  overlay.setAttribute("aria-hidden", "true");
+  table.after(overlay);
+  const oc = overlay.getContext("2d");
+  let overlayDirty = false;
   let timer = null;
 
   function paint(now = performance.now()) {
@@ -209,6 +376,21 @@ export function startTableEffects(table, isActive) {
     c.clearRect(0, 0, CANVAS_W, CANVAS_H);
     c.drawImage(base, 0, 0);
     drawTableEffects(c, now);
+    if (effectsEnabled()) {
+      if (overlayDirty || poolBusy()) {
+        oc.clearRect(0, 0, CANVAS_W, CANVAS_H);
+        overlayDirty = drawPool(oc, now);
+      }
+    } else {
+      if (overlayDirty) {
+        oc.clearRect(0, 0, CANVAS_W, CANVAS_H);
+        overlayDirty = false;
+      }
+      if (overlay.parentElement && overlay.parentElement.dataset.shake) {
+        overlay.parentElement.style.transform = "";
+        delete overlay.parentElement.dataset.shake;
+      }
+    }
   }
 
   function tick() {

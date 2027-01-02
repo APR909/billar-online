@@ -1,9 +1,9 @@
 import { drawTable } from "./table.js";
-import { startTableEffects, flarePocket, initEffectsToggle, startSoulPool } from "./visuals.js";
+import { startTableEffects, flarePocket, initEffectsToggle, startSoulPool, sparkImpact, cueFlash, cueTrail, foulFlash, winBurst, breakShake } from "./visuals.js";
 import { STEP_SECONDS } from "./physics.js";
 import { Game, validPlacement, cpuShot, opponent, targetGroup } from "./game.js";
 import { createInput, drawAim, MAX_SHOT_SPEED } from "./input.js";
-import { playStrike, playBallHit, playCushionHit, playPot, startMusic, toggleMusic, isMusicMuted } from "./sound.js";
+import { playStrike, playBallHit, playCushionHit, playPot, playFoul, playTurn, playWin, playLose, playUi, setCharge, initSfxToggle, startMusic, toggleMusic, isMusicMuted } from "./sound.js";
 import { initLeaderboard, completeSolo, formatTime } from "./leaderboard.js";
 import { initOnline } from "./online.js";
 
@@ -17,6 +17,9 @@ let game, undo, ghost;
 let startedAt, pausedAt, finishedAt;
 let cpuTimer, faceTimer;
 let frame, previous, elapsed;
+let shotPower = 0;
+let shooter = null;
+let lastEight = null;
 let currentScreen = "titleScreen";
 
 function screen(id) {
@@ -45,6 +48,8 @@ function newGame(mode, order) {
   clearTimeout(faceTimer);
   game = new Game(mode, order);
   startedAt = performance.now();
+  lastEight = null;
+  shotPower = 0;
   pausedAt = finishedAt = undo = ghost = null;
   input.reset();
   el("statusFace").dataset.state = "idle";
@@ -152,7 +157,13 @@ canvas.addEventListener("pointerdown", event => {
 function strike(vx, vy) {
   input.reset();
   game.strike(vx, vy);
-  playStrike(Math.min(1, Math.hypot(vx, vy) / MAX_SHOT_SPEED));
+  const power = Math.min(1, Math.hypot(vx, vy) / MAX_SHOT_SPEED);
+  shotPower = power;
+  shooter = game.turn;
+  setCharge(null);
+  playStrike(power);
+  cueFlash(game.cue.x, game.cue.y, power);
+  if (power >= 0.9) breakShake();
   elapsed = 0;
   previous = performance.now();
   updateStatus();
@@ -185,6 +196,10 @@ function scheduleCPU() {
 function complete() {
   if (finishedAt != null) return;
   finishedAt = performance.now();
+  const outcome = game.gameOver;
+  const victor = game.mode === "duel" || outcome.winner === (game.mode === "online" ? online.seat() : "p1");
+  if (victor) playWin(); else playLose();
+  if (victor && (game.mode === "solo" || outcome.reason === "Bola 8 legal") && lastEight) winBurst(lastEight.x, lastEight.y);
   input.reset();
   const { mode, gameOver: { winner, reason } } = game;
   const won = mode === "duel" || winner === (mode === "online" ? online.seat() : "p1");
@@ -203,6 +218,10 @@ function complete() {
 
 function settle(shot) {
   ghost = null;
+  if (!game.gameOver) {
+    if (game.foul) { playFoul(); foulFlash(); if (game.ballInHand) playTurn(true); }
+    else if (game.mode !== "solo" && (game.ballInHand || game.turn !== shooter)) playTurn(game.ballInHand);
+  }
   clearTimeout(faceTimer);
   el("statusFace").dataset.state = shot.pots.length && !game.foul ? "happy" : "hurt";
   faceTimer = setTimeout(() => { el("statusFace").dataset.state = "idle"; }, 1200);
@@ -213,13 +232,17 @@ function settle(shot) {
 }
 
 function onPot(ball) {
+  if (ball.number === 8) lastEight = { x: ball.x, y: ball.y };
   flarePocket(ball.x, ball.y);
   if (!ball.isCue) playPot();
   updateTray();
 }
 
-function onCollision(kind, speed) {
+function onCollision(kind, speed, a, b) {
   if (speed > 25) (kind === "ball" ? playBallHit : playCushionHit)(speed);
+  if (!a) return;
+  if (kind === "ball" && b) sparkImpact((a.x + b.x) / 2, (a.y + b.y) / 2, speed);
+  else if (kind === "cushion") sparkImpact(a.x, a.y, speed);
 }
 
 // A frame is scheduled only for movement or a visual change. The HUD clock
@@ -243,6 +266,8 @@ function render(now) {
   drawTable(ctx);
   for (const ball of game.balls) ball.draw(ctx);
   input.aimMouse();
+  setCharge(input.charging ? input.power : null);
+  if (game.shot && !game.cue.potted) cueTrail(game.cue.x, game.cue.y, Math.hypot(game.cue.vx, game.cue.vy), shotPower);
   if (canShoot()) drawAim(ctx, game.cue, input, game.turn === "p2" ? "#4DD0FF" : "#caa06a", game.balls);
   if (ghost && game.ballInHand && canAct()) {
     ctx.beginPath();
@@ -355,6 +380,10 @@ setInterval(() => {
 el("btnMusicToggle").setAttribute("aria-pressed", String(!isMusicMuted()));
 el("btnMusicToggle").onclick = () => el("btnMusicToggle").setAttribute("aria-pressed", String(toggleMusic()));
 initEffectsToggle(el("btnEffectsToggle"));
+initSfxToggle(el("btnSfxToggle"));
+document.addEventListener("click", (event) => {
+  if (event.target.closest("button")) playUi();
+}, true);
 el("btnEffectsToggle").addEventListener("click", invalidate);
 startSoulPool(el("soulPool"));
 startTableEffects(canvas, () => Boolean(game));

@@ -91,7 +91,8 @@ body {
   min-width: 0;
 }
 #table { position: relative; width: 100%; }
-#tableEffects {
+#tableEffects,
+#tableFxOverlay {
   position: absolute;
   inset: 0;
   width: 100%;
