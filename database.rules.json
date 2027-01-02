@@ -92,7 +92,7 @@
             "$other": {
               ".validate": false
             },
-            ".write": "(auth != null && !data.exists() && newData.exists() && data.parent().child('p1/uid').exists() && data.parent().child('p1/uid').val() != auth.uid && newData.child('uid').val() == auth.uid)"
+            ".write": "((auth != null && !data.exists() && newData.exists() && data.parent().child('p1/uid').exists() && data.parent().child('p1/uid').val() != auth.uid && newData.child('uid').val() == auth.uid) || (auth != null && data.exists() && !newData.exists() && data.child('uid').val() == auth.uid && data.parent().parent().child('game/seq').val() == 0))"
           },
           "$other": {
             ".validate": false

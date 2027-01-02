@@ -80,6 +80,9 @@ function player(me, other) {
     result[".write"] = all("auth != null", "!data.exists()", "newData.exists()",
       "data.parent().child('p1/uid').exists()", "data.parent().child('p1/uid').val() != auth.uid",
       `${next("uid")} == auth.uid`);
+    // A cancelled join may release its own seat before the first move.
+    result[".write"] = any(result[".write"], all("auth != null", "data.exists()", "!newData.exists()",
+      "data.child('uid').val() == auth.uid", "data.parent().parent().child('game/seq').val() == 0"));
   }
   return result;
 }

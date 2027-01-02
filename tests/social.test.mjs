@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseInvite, inviteLink, sanitizeName } from "../js/social.js";
+import { parseInvite, inviteLink, sanitizeName, filterName } from "../js/social.js";
 
 test("?sala= is parsed, normalized and validated", () => {
   assert.equal(parseInvite(""), null);
@@ -23,5 +23,10 @@ test("player names are sanitized and limited to 16 characters", () => {
   assert.equal(sanitizeName("12345678901234567890"), "1234567890123456");
   assert.equal(sanitizeName("123456789012345🔥"), "123456789012345");
   assert.equal(sanitizeName("   "), "");
+  assert.equal(sanitizeName("   1234567890123456   "), "1234567890123456");
+  assert.equal(sanitizeName("<>  Ana  "), "Ana");
+  assert.equal(filterName("   1234567890123456"), "1234567890123456");
+  assert.equal(filterName("   1234567890123456   "), "1234567890123456");
+  assert.equal(filterName("Ana "), "Ana ");
   assert.equal(sanitizeName(null), "");
 });

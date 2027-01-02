@@ -6,7 +6,7 @@ import {
   getAuth, signInAnonymously, GoogleAuthProvider, signInWithPopup,
 } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-auth.js";
 import {
-  getDatabase, ref, child, set, get, push, query, orderByChild, limitToFirst,
+  getDatabase, ref, child, set, update, get, push, query, orderByChild, limitToFirst,
   onValue, remove, onDisconnect, serverTimestamp, runTransaction,
 } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-database.js";
 
@@ -116,7 +116,10 @@ async function startPresence(code, slot, uid) {
         if (attempt !== generation) return;
         const connection = child(presence, `connections/${key}`);
         await set(connection, true);
-        if (attempt === generation) resolve();
+        if (attempt === generation) {
+          session.connection = key;
+          resolve();
+        }
         // A write sent before a drop can be acknowledged/replayed after
         // reconnect, when its original onDisconnect has already fired.
         else await remove(connection);
@@ -212,7 +215,11 @@ export async function createRoom(nickname = "") {
 
 async function readRoom(code) {
   const room = (await get(roomRef(code))).val();
-  if (!room?.game) throw new Error("Esa sala no existe o ha caducado.");
+  if (!room?.game) {
+    const error = new Error("Esa sala no existe o ha caducado.");
+    error.code = "billar/seat-gone";
+    throw error;
+  }
   return room;
 }
 
@@ -254,7 +261,11 @@ export async function rejoinRoom(raw, playerId, _name) {
   const uid = await ensureSignedIn();
   const { players, game } = await readRoom(code);
   const seat = players[playerId];
-  if (seat?.uid !== uid) throw new Error("Este asiento pertenece a otro jugador.");
+  if (seat?.uid !== uid) {
+    const error = new Error("Este asiento pertenece a otro jugador.");
+    error.code = "billar/seat-gone";
+    throw error;
+  }
   await startPresence(code, playerId, uid);
   return {
     code, playerId, name: seat.name, rackOrder: decodeRack(game),
@@ -282,6 +293,38 @@ export function listenRoom(raw, { onRoom, onError, onConnected }) {
     offConnection();
     session?.errors.delete(report);
   };
+}
+
+// Undo only this client's cancelled join or rejoin. Never delete the room.
+export async function cancelEntry(raw, playerId, claimed = false) {
+  const code = normalizeCode(raw);
+  checkSlot(playerId);
+  const uid = await ensureSignedIn();
+  const current = sessions.get(code);
+  const own = current?.uid === uid && current.slot === playerId ? current : null;
+  if (own) stopPresence(code);
+  const room = (await get(roomRef(code))).val();
+  if (!room || room.players?.[playerId]?.uid !== uid) return;
+
+  if (claimed && playerId === "p2" && room.game?.seq === 0) {
+    try {
+      const seat = child(roomRef(code), "players/p2");
+      const result = await runTransaction(seat, value => {
+        if (value === null) return null;
+        return value.uid === uid ? null : undefined;
+      }, { applyLocally: false });
+      if (result.committed) return;
+    } catch (error) {
+      // The host may already have played, or the previous rules are still active.
+      if (error.code !== "PERMISSION_DENIED" && !/permission.?denied/i.test(error.message || "")) throw error;
+    }
+  }
+  if (own?.connection) {
+    await update(child(roomRef(code), "players/" + playerId + "/presence"), {
+      ["connections/" + own.connection]: null,
+      disconnectedAt: serverTimestamp(),
+    });
+  }
 }
 
 export async function leaveRoom(raw, playerId) {

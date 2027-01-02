@@ -159,6 +159,9 @@ export function initOnline(ui) {
         ui.alert?.();
       }
       for (const slot of ["p1", "p2"]) {
+        // Local writes first arrive with an estimated timestamp and may be rejected.
+        // Show our own reactions only after sendReaction confirms the commit.
+        if (slot === active.playerId && !active.spectator) continue;
         const reaction = room.players?.[slot]?.reaction;
         const previous = last.players?.[slot]?.reaction;
         if (reaction && reaction.ts !== previous?.ts) floatEmote(slot, reaction.emote);
@@ -243,7 +246,7 @@ export function initOnline(ui) {
   try { nameInput.value = sanitizeName(globalThis.localStorage?.getItem(NAME_KEY)); } catch {}
   function rememberName(final = false) {
     const filtered = filterName(nameInput.value);
-    const clean = final ? sanitizeName(filtered) : filtered;
+    const clean = final ? sanitizeName(nameInput.value) : filtered;
     if (nameInput.value !== clean) nameInput.value = clean;
     const saved = sanitizeName(clean);
     try {
@@ -254,6 +257,8 @@ export function initOnline(ui) {
   }
   nameInput.oninput = () => rememberName(false);
 
+  let entering = Promise.resolve();
+
   async function enter(create) {
     const id = ++attempt;
     const code = el("joinCodeInput").value.trim().toUpperCase();
@@ -261,15 +266,23 @@ export function initOnline(ui) {
     lobby.textContent = create ? "Creando sala…" : "Uniéndose…";
     lobby.classList.remove("error");
     busy(true);
+    // Finish undoing a cancelled attempt before starting another one.
+    const previous = entering;
+    let finish;
+    entering = new Promise(resolve => { finish = resolve; });
     try {
+      await previous;
+      if (id !== attempt) return;
       net = await import("./network.js");
       if (id !== attempt) return;
       let saved;
       try { saved = JSON.parse(sessionStorage.getItem(SEAT_KEY)); } catch {}
-      const seat = create ? await net.createRoom(nickname) : saved?.code === code ?
+      const rejoining = !create && saved?.code === code;
+      const seat = create ? await net.createRoom(nickname) : rejoining ?
         await net.rejoinRoom(code, saved.playerId) : await net.joinRoom(code, nickname);
       if (id !== attempt) {
-        await net.leaveRoom(seat.code, seat.playerId);
+        if (create) await net.leaveRoom(seat.code, seat.playerId);
+        else await net.cancelEntry(seat.code, seat.playerId, !rejoining);
         return;
       }
       attach(seat);
@@ -278,11 +291,12 @@ export function initOnline(ui) {
       lobby.classList.add("error");
       lobby.textContent = error.message || "No se pudo conectar a la sala.";
     } finally {
+      previous.then(finish);
       if (id === attempt) busy(false);
     }
   }
 
-  async function restore() {
+  async function restore(fallback = false) {
     let seat;
     try { seat = JSON.parse(sessionStorage.getItem(SEAT_KEY)); } catch {}
     if (!seat?.code || !["p1", "p2"].includes(seat.playerId)) return;
@@ -299,7 +313,15 @@ export function initOnline(ui) {
       if (!ui.atTitle() || id !== attempt) return;
       const joined = await net.rejoinRoom(seat.code, seat.playerId);
       if (ui.atTitle() && id === attempt) attach(joined);
-    } catch {
+    } catch (error) {
+      if (fallback && id === attempt && ui.atTitle() &&
+          (error?.code === "billar/seat-gone" || error?.code === "PERMISSION_DENIED" ||
+           /permission.?denied/i.test(error?.message || ""))) {
+        saveSeat(null);
+        message.classList.add("hidden");
+        message.textContent = "";
+        return true;
+      }
       message.textContent = "No se pudo recuperar la sala. Vuelve a intentarlo en Multijugador.";
       el("joinCodeInput").value = seat.code;
     } finally {
@@ -389,19 +411,26 @@ export function initOnline(ui) {
       const active = session;
       if (!active || active.spectator || active.room?.status !== "playing") return;
       const now = Date.now();
-      if (active.lastReaction && now - active.lastReaction < REACTION_MS) return;
-      active.lastReaction = now;
+      if (active.sendingReaction || (active.lastReaction && now - active.lastReaction < REACTION_MS)) return;
+      active.sendingReaction = true;
       el("reactionStatus").textContent = "";
       setReactionButtons(true);
       clearTimeout(active.reactionTimer);
-      active.reactionTimer = setTimeout(() => {
-        if (session === active) setReactionButtons(false);
-      }, REACTION_MS);
       try {
         await net.sendReaction(active.code, active.playerId, item.id);
+        if (session === active) floatEmote(active.playerId, item.id);
       } catch (error) {
         console.warn(error);
         if (session === active) el("reactionStatus").textContent = "No se pudo enviar la reacción.";
+      } finally {
+        // The server measures the cooldown from the committed write.
+        active.sendingReaction = false;
+        active.lastReaction = Date.now();
+        if (session === active) {
+          active.reactionTimer = setTimeout(() => {
+            if (session === active) setReactionButtons(false);
+          }, REACTION_MS);
+        }
       }
     };
   }
@@ -450,7 +479,19 @@ export function initOnline(ui) {
       history.replaceState(history.state, "", url.pathname + url.search + url.hash);
     }
   }
-  if (invite) openInvite();
+  let savedSeat;
+  try { savedSeat = JSON.parse(sessionStorage.getItem(SEAT_KEY)); } catch {}
+  if (invite && savedSeat?.code && ["p1", "p2"].includes(savedSeat.playerId) &&
+      savedSeat.code !== invite.code) {
+    // Recover this tab's existing match instead of replacing it with another invite.
+    const url = new URL(location.href);
+    url.searchParams.delete("sala");
+    history.replaceState(history.state, "", url.pathname + url.search + url.hash);
+    const id = attempt + 1;
+    restore(true).then(gone => {
+      if (gone && id === attempt && ui.atTitle()) openInvite();
+    });
+  } else if (invite) openInvite();
   else restore();
 
   function nickname(slot) {
